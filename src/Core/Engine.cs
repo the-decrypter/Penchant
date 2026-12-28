@@ -29,6 +29,7 @@ namespace Penchant.Core
         void Turn(int x, int y);        // relative, the way a mouse reports it
         void WheelSide(int delta);
         bool CursorShown();
+        void Beep(Edges side);
         void ShowHint(string text);     // a word beside the cursor. "" hides it
     }
 
@@ -71,6 +72,12 @@ namespace Penchant.Core
         double touchStart, startX, startY, startCursorX, startCursorY, farthest, peak, speed, catchX, catchY, settleX, settleY;
         double liftedAt, clickUntil, tapTime = -10, goneAt, coast, coastAt, stripSpeed;
 
+        // Where the cursor has just been, to undo the nudge of pressing a button or lifting off.
+        struct Spot { public double Time, X, Y; }
+        readonly Spot[] trail = new Spot[128];
+        int trailEnd, trailCount;
+        bool slidScroll;        // the held right-click button has been used to scroll, so it won't click
+
         readonly Dictionary<string, int> holding = new Dictionary<string, int>();
         bool untilLifted;       // the mode changed under a touch, so what's left of it means nothing
 
@@ -108,6 +115,16 @@ namespace Penchant.Core
         public event Action<Sample> Sampled;
         public event Action<int, bool> InputChanged;
         public event Action<int> MenuPicked;
+        public event Action<InkStep, int, List<List<InkPoint>>> Inked;
+
+        // Writing words.
+        readonly Writer writer = new Writer();
+        double wordX, wordY;            // the cursor when the word began
+        bool swallowButtons, inkBlocked, inkSkip;
+        int buttonsBefore, heldBack = -1;       // heldBack: a press waiting to see whether a second one follows
+        double heldAt, quietUntil, eraseUntil;
+
+        double beepAt, beepX, beepY;
 
         public Engine(IOutput output, Settings settings)
         {
@@ -201,9 +218,11 @@ namespace Penchant.Core
             if (smoothing > 0)
             {
                 double cutoff = 25 * Math.Pow(0.03, smoothing / 100);
-                double quick = touchpad ? 0.25 : 0.08;      // a touchpad's own dead zone hides shake, so it can follow sooner
-                mx = filterX.Next(mx, dt, cutoff, quick);
-                my = filterY.Next(my, dt, cutoff, quick);
+                // Chosen by replaying a real pen and simulated tremor: trails by a third as much as 0.25 and 1 did, for slightly more shake.
+                double quick = touchpad ? 0.8 : 0.08, react = touchpad ? 3 : 1;
+                if (touchpad) cutoff *= 0.8;
+                mx = filterX.Next(mx, dt, cutoff, quick, react);
+                my = filterY.Next(my, dt, cutoff, quick, react);
             }
 
             if (arrived)
@@ -214,7 +233,17 @@ namespace Penchant.Core
                 lastX = mx; lastY = my;
             }
             if (menuOpen) TrackMenu(mx, my);
-            CheckEdges(!p.Absolute && !focusOn && (!touchpad || contact && strip == Strip.None && !aiming), x * width, y * height, width, height, now);
+            CheckEdges(!p.Absolute && !focusOn && !writer.Taking && (!touchpad || contact && strip == Strip.None && !aiming), x * width, y * height, width, height, now);
+
+            WritingButtons(ref r, now);
+            if (!contact) inkBlocked = false;
+            if (writer.Taking)
+            {
+                if (contact && !inkBlocked) writer.Add(x * width, y * height, pressure, now);
+                else if (writer.Up()) Ink(InkStep.Changed);
+                if (contact || touchpad) { lastX = mx; lastY = my; return; }
+            }
+            else if (inkBlocked) { lastX = mx; lastY = my; return; }
 
             // Buttons go before movement, so a click lands where the cursor already is.
             int tip = r.Eraser ? Inputs.Eraser : Inputs.Tip, other = r.Eraser ? Inputs.Tip : Inputs.Eraser;
@@ -222,14 +251,22 @@ namespace Penchant.Core
             for (int i = 0; i < 3; i++)
             {
                 bool down = (r.PenButtons & (1 << i)) != 0;
-                if (down != Pressed[Inputs.Pen1 + i]) nudged = true;
+                if (down != Pressed[Inputs.Pen1 + i])
+                {
+                    nudged = true;
+                    if (down && touchpad && !(p.Game && aiming) && !dragging) Rewind(p, now - 0.09, p.Speed * 1.2);
+                }
                 Set(Inputs.Pen1 + i, down, now);
             }
             if (touchpad)
             {
                 if (contact && !touching && liftedAt == 0) aiming = p.Game && !(p.GameMenus && output.CursorShown());
                 if (aiming) Aim(p, contact, tip, mx, my, pressure, dt, width);
-                else Touch(p, contact, tip, mx, my, pressure, dt, width, height, now);
+                else
+                {
+                    Touch(p, contact, tip, mx, my, pressure, dt, width, height, now);
+                    if (Settings.Handwriting && !TapsClick(p)) Watch(contact, r.PenButtons != 0, x * width, y * height, pressure, now);
+                }
                 lastX = mx; lastY = my;
                 return;
             }
@@ -268,6 +305,111 @@ namespace Penchant.Core
             else if (!arrived) MoveBy(p, dx, dy, dt);
         }
 
+        // ---- writing words ----
+
+        /// <summary>Keeps the last few strokes in touchpad mode, in case they turn out to be a word.</summary>
+        void Watch(bool contact, bool button, double x, double y, double pressure, double now)
+        {
+            if (button || strip != Strip.None || dragging || scrolling || touchIgnored || ListenOnly || Paused || menuOpen || layerHeld > 0) { writer.Clear(); inkSkip = contact; return; }
+            if (!contact) { inkSkip = false; if (writer.Up() && Writer.LooksWritten(writer.Copy())) Ink(InkStep.Maybe); return; }
+            if (inkSkip) return;
+            if (farthest > 30) eraseUntil = 0;      // pointing somewhere else now
+            if (writer.Empty || writer.Stale(now)) { wordX = startCursorX; wordY = startCursorY; }
+            writer.Add(x, y, pressure, now);
+        }
+
+        /// <summary>
+        /// The pen's buttons while words are being written, and just after. During a word any of them calls it off.
+        /// After one, the button that clicks takes it back when pressed twice, so a single press has to wait a moment to be a click.
+        /// </summary>
+        void WritingButtons(ref TabletReport r, double now)
+        {
+            int raw = r.PenButtons, fresh = raw & ~buttonsBefore;
+            buttonsBefore = raw;
+            if (ListenOnly || Paused) return;
+            if (fresh != 0 && (writer.Taking || heldBack >= 0 || now < quietUntil || now < eraseUntil))
+            {
+                int which = (fresh & 1) != 0 ? 0 : (fresh & 2) != 0 ? 1 : 2;
+                bool clicks = Settings.Current.Get(Inputs.Pen1 + which, false).Action == Actions.LeftClick;
+                if (heldBack >= 0 && now - heldAt < Settings.DoublePress)
+                {
+                    if (which == heldBack && clicks) { writer.Touch(now); Ink(InkStep.Erase); }
+                    else if (writer.Taking) EndWriting(InkStep.Off);
+                    heldBack = -1;
+                    swallowButtons = true;
+                }
+                else if (now < quietUntil) swallowButtons = true;       // the second half of a double press that called a word off
+                else if (writer.Taking && !writer.Empty)
+                {
+                    bool manual = writer.Manual;
+                    EndWriting(InkStep.Stopped);
+                    if (manual) { writer.StartManual(now); Ink(InkStep.On); }
+                    inkBlocked = swallowButtons = true;
+                    quietUntil = now + Settings.DoublePress;
+                }
+                else if (writer.Taking || clicks) { heldBack = which; heldAt = now; swallowButtons = true; }
+                else eraseUntil = 0;
+            }
+            if (raw == 0) swallowButtons = false;
+            if (swallowButtons) r.PenButtons = 0;
+        }
+
+        /// <summary>A single press after all.</summary>
+        void ReleaseHeld(double now)
+        {
+            if (heldBack < 0 || now - heldAt < Settings.DoublePress) return;
+            int input = Inputs.Pen1 + heldBack;
+            bool down = (buttonsBefore & (1 << heldBack)) != 0;
+            heldBack = -1;
+            eraseUntil = 0;
+            if (writer.Taking) { EndWriting(InkStep.Off); return; }
+            swallowButtons = false;
+            Set(input, true, now);
+            if (!down) Set(input, false, now);
+        }
+
+        /// <summary>A word has been typed, so for a few seconds it can be taken back.</summary>
+        public void AllowErase(double now) { lock (Sync) eraseUntil = now + 6; }
+
+        /// <summary>Starts or stops write mode.</summary>
+        public void ToggleWriting(double now) { lock (Sync) { if (!Paused && !ListenOnly) Perform(new Binding(Actions.Write), true, Inputs.WheelUp, now); } }
+
+        void Ink(InkStep step) { if (Inked != null) Inked(step, writer.Word, writer.Copy()); }
+
+        void EndWriting(InkStep how) { writer.Release(); Ink(how); }
+
+        /// <summary>Someone has read the strokes and it is a word: from here on the pen writes. False if the pen has moved on.</summary>
+        public bool TakeInk(int word)
+        {
+            lock (Sync)
+            {
+                if (writer.Taking || writer.Word != word || writer.Empty || ListenOnly || Paused || menuOpen) return false;
+                writer.Take();
+                StopTouch();
+                int x, y;
+                output.GetCursor(out x, out y);
+                if (Math.Abs(x - cursorX) < 2 && Math.Abs(y - cursorY) < 2) Place(wordX, wordY);
+                return true;
+            }
+        }
+
+        public bool WriteMode { get { lock (Sync) return writer.Manual; } }
+        public void StopWriting() { lock (Sync) if (writer.Taking) writer.Release(); }
+
+        /// <summary>The strokes so far, or null when the pen isn't writing.</summary>
+        public List<List<InkPoint>> CurrentInk() { lock (Sync) return writer.Taking ? writer.Copy() : null; }
+
+        void StopTouch()
+        {
+            if (touching) { touching = false; Mark(touchInput, false); }
+            Arm(false);
+            strip = Strip.None;
+            if (dragging) { dragging = false; Press("left", false); }
+            liftedAt = 0;
+            coast = 0;
+            trailCount = 0;
+        }
+
         void MoveBy(Profile p, double dx, double dy, double dt)
         {
             double mmPerSecond = Math.Sqrt(dx * dx + dy * dy) / dt;
@@ -291,6 +433,40 @@ namespace Penchant.Core
             return Settings.Gestures && Settings.Fits.TryGetValue(tablet.Name, out fit) ? fit : null;
         }
 
+        /// <summary>A pen without buttons has no other way to click.</summary>
+        bool TapsClick(Profile p) { return p.TapClick || tablet.PenButtons == 0; }
+
+        /// <summary>Holding this button and sliding scrolls; pressing it without sliding still does its own thing.</summary>
+        bool Scrolls(int input)
+        {
+            var p = Settings.Current;
+            return p.ButtonScroll && p.Touchpad && !p.Absolute && !p.Game && !focusOn && input >= Inputs.Pen1 && input <= Inputs.Pen3 && p.Get(input, false).Action == Actions.RightClick;
+        }
+
+        void Remember(double now)
+        {
+            trail[trailEnd] = new Spot { Time = now, X = cursorX, Y = cursorY };
+            trailEnd = (trailEnd + 1) % trail.Length;
+            trailCount = Math.Min(trail.Length, trailCount + 1);
+        }
+
+        /// <summary>Puts the cursor back where it was, unless it has clearly been moved on purpose since.</summary>
+        void Rewind(Profile p, double time, double most)
+        {
+            for (int i = 1; i <= trailCount; i++)
+            {
+                var spot = trail[(trailEnd - i + trail.Length) % trail.Length];
+                if (spot.Time > time && i < trailCount) continue;
+                double dx = spot.X - cursorX, dy = spot.Y - cursorY;
+                int x, y;
+                output.GetCursor(out x, out y);
+                bool ours = Math.Abs(x - cursorX) < 1.5 && Math.Abs(y - cursorY) < 1.5;     // not since moved by a mouse
+                if (ours && (dx != 0 || dy != 0) && dx * dx + dy * dy <= most * most) Place(spot.X, spot.Y);
+                trailCount = 0;
+                return;
+            }
+        }
+
         /// <summary>How far a tap may slip, in mm. Quick taps land at an angle and slide a lot; slow ones hardly do.</summary>
         internal static double TapLimit(double seconds)
         {
@@ -308,6 +484,7 @@ namespace Penchant.Core
                 return;
             }
             var fit = Fit();
+            bool taps = TapsClick(p);
             if (!touching)
             {
                 touching = true;
@@ -327,8 +504,18 @@ namespace Penchant.Core
             bool penButton = Pressed[Inputs.Pen1] || Pressed[Inputs.Pen2] || Pressed[Inputs.Pen3];
             buttonUsed |= penButton;
             if (scrolling) { travelled = true; ScrollBy(p, dy); return; }
+            for (int i = Inputs.Pen1; i <= Inputs.Pen3; i++)
+            {
+                if (!Pressed[i] || pending[i] == null || !Scrolls(i)) continue;
+                if (nudged) { Settle(x, y); return; }
+                if (!slidScroll && Math.Abs(x - settleX) + Math.Abs(y - settleY) < 1.2) return;
+                slidScroll = travelled = true;
+                settling = false;
+                ScrollBy(p, dy);
+                return;
+            }
 
-            if (fit != null && fit.Hard > 0 && Settings.HardGrab && !dragging && !penButton && strip == Strip.None && held > TapTime && pressure >= fit.Hard && !ListenOnly)
+            if (fit != null && fit.Hard > 0 && taps && Settings.HardGrab && !dragging && !penButton && strip == Strip.None && held > TapTime && pressure >= fit.Hard && !ListenOnly)
             {
                 Arm(false);
                 Drag();
@@ -340,7 +527,7 @@ namespace Penchant.Core
             if (settling)
             {
                 // Pressing a button or pressing harder pushes the pen sideways.
-                if (Math.Abs(x - settleX) + Math.Abs(y - settleY) < 0.7) return;
+                if (Math.Abs(x - settleX) + Math.Abs(y - settleY) < (penButton ? 1.2 : 0.6)) return;
                 settling = false;
                 travelled = true;
                 return;
@@ -348,9 +535,9 @@ namespace Penchant.Core
 
             if (!travelled)
             {
-                bool tapPossible = secondTouch ? far <= TapLimit(held) * p.TapForgive / 100 : held < 0.07 && far < 1.5;
-                bool still = far < (stripHere != Strip.None ? 1.2 : fit != null && held > 0.2 ? 0.6 : 0.35);
-                if (fit != null && Settings.HoldRight && !penButton && !secondTouch) Arm(still && held > fit.Hold && held < fit.Hold + 1.2);
+                bool tapPossible = secondTouch ? far <= TapLimit(held) * p.TapForgive / 100 : taps && held < 0.07 && far < 1.5;
+                bool still = far < (stripHere != Strip.None ? 1.2 : !taps ? 0.15 : fit != null && held > 0.2 ? 0.6 : 0.35);
+                if (fit != null && taps && Settings.HoldRight && !penButton && !secondTouch) Arm(still && held > fit.Hold && held < fit.Hold + 1.2);
                 if (tapPossible || still) return;
                 Arm(false);
                 travelled = true;
@@ -378,6 +565,7 @@ namespace Penchant.Core
             double boost = Math.Min(1, Math.Max(0, (speed - 30) / 220));
             double gain = p.Speed * slow * (1 + p.Acceleration / 100 * 1.8 * boost) * (precision ? 0.3 : 1);
             Place(cursorX + (dx + cx) * gain, cursorY + (dy + cy) * gain);
+            Remember(now);
 
             if (p.EdgeGlide && (dragging || active[Inputs.Pen1] != null || active[Inputs.Pen2] != null))
             {
@@ -394,7 +582,7 @@ namespace Penchant.Core
             farthest = peak = speed = catchX = catchY = stripSpeed = wheelRest = 0;
             travelled = dragging = settling = nudged = false;
             buttonUsed = Pressed[Inputs.Pen1] || Pressed[Inputs.Pen2] || Pressed[Inputs.Pen3];
-            secondTouch = now - tapTime < p.TapDrag;
+            secondTouch = TapsClick(p) && now - tapTime < p.TapDrag;
             strip = Strip.None;
             double band = Math.Min(10, width * 0.08);
             stripHere = p.EdgeScroll && x > width - band ? Strip.Scroll
@@ -408,6 +596,8 @@ namespace Penchant.Core
             output.GetCursor(out cx, out cy);
             if (cx != (int)Math.Round(cursorX) || cy != (int)Math.Round(cursorY)) { cursorX = cx; cursorY = cy; }
             startCursorX = cursorX; startCursorY = cursorY;
+            trailCount = 0;
+            Remember(now);
         }
 
         void Settle(double x, double y) { settling = true; nudged = false; settleX = x; settleY = y; }
@@ -467,6 +657,20 @@ namespace Penchant.Core
             {
                 Arm(false);
                 if (!ListenOnly) { Press("right", true); Press("right", false); }
+                return;
+            }
+            var p = Settings.Current;
+            if (!TapsClick(p))
+            {
+                // The tip skids a little as it leaves. Take that back, unless it left in full flight.
+                if (travelled && !dragging && strip == Strip.None && !settling && speed < 60) Rewind(p, now - 0.02, p.Speed * 0.6);
+                Binding corner;
+                if (Fit() != null && !ListenOnly && !buttonUsed && !touchIgnored && held > 0.009 && held <= TapTime && farthest < 1.5 && Settings.Corners.TryGetValue(CornerAt(startX, startY), out corner) && corner.Action != Actions.None)
+                {
+                    Perform(corner, true, Inputs.WheelUp, now);
+                    Perform(corner, false, Inputs.WheelUp, now);
+                }
+                liftedAt = Math.Max(now, 1e-9);
                 return;
             }
             // Under a hundredth of a second is the pen blinking, not a tap.
@@ -581,16 +785,27 @@ namespace Penchant.Core
         void CheckEdges(bool tracking, double x, double y, double width, double height, double now)
         {
             var near = Edges.None;
-            if (Settings.EdgeWarning && tracking && !Paused && !menuOpen)
+            if ((Settings.EdgeWarning || Settings.EdgeBeep) && tracking && !Paused && !menuOpen)
             {
                 if (Near(x, Edges.Left)) near |= Edges.Left;
                 if (Near(width - x, Edges.Right)) near |= Edges.Right;
                 if (Near(y, Edges.Top)) near |= Edges.Top;
                 if (Near(height - y, Edges.Bottom)) near |= Edges.Bottom;
             }
+            if (Settings.EdgeBeep && near != Edges.None) Beep(near, x, y, Math.Min(Math.Min(x, width - x), Math.Min(y, height - y)), now);
+            if (!Settings.EdgeWarning) near = Edges.None;
             if (near == edges && (near == Edges.None || now - edgesShown < 0.015)) return;
             edgesShown = now;
             ShowEdges(near);
+        }
+
+        /// <summary>Like a parking sensor: quicker the closer it gets, and quiet while the pen rests.</summary>
+        void Beep(Edges near, double x, double y, double distance, double now)
+        {
+            double wait = 0.09 + 0.3 * Math.Max(0, Math.Min(1, distance / Settings.EdgeMargin));
+            if (now - beepAt < wait || Math.Abs(x - beepX) + Math.Abs(y - beepY) < 0.6) return;
+            beepAt = now; beepX = x; beepY = y;
+            output.Beep(near);
         }
 
         // Slightly further to clear than to trigger, so the hint doesn't flicker.
@@ -627,6 +842,7 @@ namespace Penchant.Core
                 list.Add(new MenuEntry((i == Settings.Active ? "\u2713 " : "") + Settings.Profiles[i].Name, new Binding(Actions.UseProfile, i.ToString())));
             if (!Settings.Current.Absolute && !Settings.Current.Game) list.Add(new MenuEntry(Settings.Current.Touchpad ? "Touchpad off" : "Touchpad on", new Binding(Actions.Touchpad)));
             list.Add(new MenuEntry("Keyboard", new Binding(Actions.Keyboard)));
+            if (!Settings.Current.Game) list.Add(new MenuEntry("Write", new Binding(Actions.Write)));
             return list;
         }
 
@@ -676,6 +892,22 @@ namespace Penchant.Core
 
         void RunTimers(double now)
         {
+            if (writer.Down && now - writer.LastContact > 0.03 && writer.Up())      // the pen left without saying so
+            {
+                if (writer.Taking) Ink(InkStep.Changed);
+                else if (Writer.LooksWritten(writer.Copy())) Ink(InkStep.Maybe);
+            }
+            ReleaseHeld(now);
+            if (writer.Stale(now)) writer.Clear();
+            if (writer.Taking && !writer.Down)
+            {
+                if (!writer.Empty && now - writer.LastContact > Settings.WritePause)
+                {
+                    Ink(InkStep.Done);
+                    if (writer.Manual) writer.StartManual(now); else writer.Release();
+                }
+                else if (writer.Manual && writer.Empty && now - writer.LastContact > 20) EndWriting(InkStep.Off);
+            }
             if (goneAt > 0 && now - goneAt > LostBlink) PenGone(now);
             if (liftedAt > 0 && now - liftedAt > Blink) FinishLift(now);
             if (clickHeld && now >= clickUntil) EndClick();
@@ -694,7 +926,13 @@ namespace Penchant.Core
                 var b = pending[i];
                 if (b == null) continue;
                 // Held down: it's a normal press. Let go: wait to see whether a second one follows.
-                if (now - pressedAt[i] < (Pressed[i] ? Math.Min(0.25, Settings.DoublePress) : Settings.DoublePress)) continue;
+                if (Scrolls(i))
+                {
+                    if (Pressed[i]) continue;       // could still become a scroll
+                    if (slidScroll) { pending[i] = null; pressedAt[i] = -10; slidScroll = false; continue; }
+                    if (HasDouble(i) && now - pressedAt[i] < Settings.DoublePress) continue;
+                }
+                else if (now - pressedAt[i] < (Pressed[i] ? Math.Min(0.25, Settings.DoublePress) : Settings.DoublePress)) continue;
                 pending[i] = null;
                 Perform(b, true, i, now);
                 if (Pressed[i]) active[i] = b; else Perform(b, false, i, now);
@@ -705,8 +943,8 @@ namespace Penchant.Core
         {
             if (!penPresent) return;
             penPresent = false;
-            frozen = false;
-            goneAt = 0;
+            frozen = swallowButtons = false;
+            goneAt = buttonsBefore = 0;
             bool lost = !Settings.Current.Touchpad || Settings.Current.Absolute;     // lifting off is normal on a touchpad
             if (touching) LiftTouch(lastPenTime);
             FinishLift(now);
@@ -719,6 +957,11 @@ namespace Penchant.Core
             lock (Sync)
             {
                 CloseMenu(false);
+                if (writer.Taking) EndWriting(InkStep.Stopped); else writer.Clear();
+                swallowButtons = inkBlocked = inkSkip = false;
+                heldBack = -1;
+                buttonsBefore = 0;
+                eraseUntil = quietUntil = 0;
                 if (clickHeld) EndClick();
                 Squeeze(false);
                 if (touching) { touching = false; Mark(touchInput, false); }
@@ -730,6 +973,8 @@ namespace Penchant.Core
                 tapTime = -10;
                 aiming = false;
                 Array.Clear(pending, 0, pending.Length);
+                slidScroll = false;
+                trailCount = 0;
                 for (int i = 0; i < Inputs.Count; i++) Set(i, false, lastPenTime);
                 if (edges != Edges.None) ShowEdges(Edges.None);
                 penPresent = false;
@@ -745,6 +990,19 @@ namespace Penchant.Core
         }
 
         // ---- buttons ----
+
+        /// <summary>In the guides buttons do nothing for real, except the one that clicks when taps don't. Or nobody could press Next.</summary>
+        bool ButtonClicks(int input, Binding b)
+        {
+            var p = Settings.Current;
+            return input >= Inputs.Pen1 && input <= Inputs.Pen3 && b.Action == Actions.LeftClick && p.Touchpad && !p.Absolute && !TapsClick(p);
+        }
+
+        bool HasDouble(int input)
+        {
+            Binding twice;
+            return Settings.Current.Double.TryGetValue(Inputs.Key(input), out twice) && twice.Action != Actions.None;
+        }
 
         void Set(int input, bool down, double now)
         {
@@ -764,7 +1022,7 @@ namespace Penchant.Core
 
             var b = Settings.Current.Get(input, layerHeld > 0);
             if (Paused && b.Action != Actions.Pause && b.Action != Actions.Layer) return;
-            if (ListenOnly && (input != Inputs.Tip || MuteTip) && !(PracticeMenu && b.Action == Actions.Menu)) return;
+            if (ListenOnly && (input != Inputs.Tip || MuteTip) && !(PracticeMenu && b.Action == Actions.Menu) && !ButtonClicks(input, b)) return;
 
             Binding twice;
             if (layerHeld == 0 && !Paused && !ListenOnly && Settings.Current.Double.TryGetValue(Inputs.Key(input), out twice) && twice.Action != Actions.None)
@@ -780,9 +1038,10 @@ namespace Penchant.Core
                     pressedAt[input] = now;
                     // A left click can go out right away: a second press then opens the keyboard on the box just clicked.
                     // Anything else waits, or a double-press would do both.
-                    if (b.Action != Actions.LeftClick) { pending[input] = b; return; }
+                    if (b.Action != Actions.LeftClick) { pending[input] = b; slidScroll = false; return; }
                 }
             }
+            else if (layerHeld == 0 && !ListenOnly && Scrolls(input) && b.Action == Actions.RightClick) { pressedAt[input] = now; pending[input] = b; slidScroll = false; return; }
             active[input] = b;
             Perform(b, true, input, now);
         }
@@ -825,6 +1084,14 @@ namespace Penchant.Core
                     if (down && !Settings.Current.Game) { Settings.Current.Absolute = false; Settings.Current.Touchpad = !Settings.Current.Touchpad; Request(Command.TouchpadChanged); }
                     break;
                 case Actions.Keyboard: if (down) Request(Command.Keyboard); break;
+                case Actions.Write:
+                    if (!down || Settings.Current.Game) break;
+                    if (writer.Taking) { EndWriting(InkStep.Off); break; }
+                    StopTouch();
+                    Set(Inputs.Tip, false, now);
+                    writer.StartManual(now);
+                    Ink(InkStep.On);
+                    break;
                 case Actions.Dictate: output.Keys("Win+H", down); break;
                 case Actions.ReadAloud: if (down) Request(Command.ReadAloud); break;
                 case Actions.OpenFile: if (down && !string.IsNullOrEmpty(b.Value)) output.Open(b.Value); break;

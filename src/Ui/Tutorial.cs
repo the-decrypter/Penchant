@@ -44,7 +44,7 @@ namespace Penchant.Ui
         bool skipLift;
         double liftedAt = -10, buttonAt = -10;
         int lastButton = -1;
-        readonly bool touchBefore;
+        readonly bool touchBefore, tapBefore;
         readonly Feel before, basic;
         Feel chosen;
         bool wantsBest;     // the recommended set is worked out again each time, so remember the choice rather than the set
@@ -54,6 +54,7 @@ namespace Penchant.Ui
         TabletState shownState;
 
         bool Touch { get { return S.Current.Touchpad; } }
+        bool TapsClick { get { return !Touch || S.Current.TapClick || Model.PenButtons == 0; } }
 
         public Tutorial(Host host) : base(host, "Penchant setup", "Skip setup", "Start using it")
         {
@@ -63,6 +64,7 @@ namespace Penchant.Ui
             int everyday = S.Current.Absolute || S.Current.Game ? S.Profiles.FindIndex(p => !p.Absolute && !p.Game) : S.Active;
             if (everyday >= 0) S.Active = everyday;
             touchBefore = S.Current.Touchpad;
+            tapBefore = S.Current.TapClick;
             before = Feel.Of(S.Current, S);
             basic = Feel.Of(new Profile(), new Settings());
             Steps = Build();
@@ -70,7 +72,7 @@ namespace Penchant.Ui
             Closed += delegate
             {
                 host.HideKeyboard();
-                if (!finished) { before.Use(S.Current, S); S.Current.Touchpad = touchBefore; }
+                if (!finished) { before.Use(S.Current, S); S.Current.Touchpad = touchBefore; S.Current.TapClick = tapBefore; }
                 if (S.Active == everyday && !finished) S.Active = activeBefore;
                 host.TutorialClosed();
             };
@@ -93,6 +95,8 @@ namespace Penchant.Ui
                 Title = "How should it move?", Text = "You can switch any time, from the taskbar icon or under Modes in the circle menu.",
                 Show = ChooseMovement, Done = () => true
             });
+            if (Touch && Model.PenButtons > 0)
+                list.Add(new Step { Title = "How should it click?", Text = "Buttons are the safest: moving the pen around can never click by accident. This is under Pointer later on.", Show = ChooseClicking, Done = () => true });
             list.Add(new Step
             {
                 Title = Touch ? "Touch to move" : "Hover to move",
@@ -114,18 +118,21 @@ namespace Penchant.Ui
                 Show = () => { still.Clear(); return Bar(() => double.IsNaN(shake) ? (still.Count == 0 ? 0 : (still[still.Count - 1].Time - still[0].Time) / 2) : 1); },
                 Sample = Still, Done = () => !double.IsNaN(shake)
             });
-            list.Add(new Step
+            if (TapsClick)
             {
-                Title = "Tap to click", Text = "Tap the tablet five times, as lightly as you'd like a click to be.",
-                Show = () => Counter(Taps, () => peaks.Count),
-                Sample = Tap, Taps = true, Done = () => peaks.Count >= Taps
-            });
-            list.Add(new Step
-            {
-                Title = "Double-tap", Text = "Tap twice quickly, three times over, the way you'd open a file." + (Touch ? " To drag something later: tap, touch again right away, and slide." : ""),
-                Show = () => { liftedAt = -10; return Counter(DoubleTaps, () => gaps.Count); },
-                Sample = DoubleTap, Taps = true, Done = () => gaps.Count >= DoubleTaps
-            });
+                list.Add(new Step
+                {
+                    Title = "Tap to click", Text = "Tap the tablet five times, as lightly as you'd like a click to be.",
+                    Show = () => Counter(Taps, () => peaks.Count),
+                    Sample = Tap, Taps = true, Done = () => peaks.Count >= Taps
+                });
+                list.Add(new Step
+                {
+                    Title = "Double-tap", Text = "Tap twice quickly, three times over, the way you'd open a file." + (Touch ? " To drag something later: tap, touch again right away, and slide." : ""),
+                    Show = () => { liftedAt = -10; return Counter(DoubleTaps, () => gaps.Count); },
+                    Sample = DoubleTap, Taps = true, Done = () => gaps.Count >= DoubleTaps
+                });
+            }
             list.Add(new Step
             {
                 Title = "Find the corners", Text = "Touch the pen down in each corner of the drawing area. When the pen gets close to an edge, a small arc by the cursor tells you which side is running out.",
@@ -140,7 +147,7 @@ namespace Penchant.Ui
             if (Model.PenButtons > 0 && opens != "")
                 list.Add(new Step
                 {
-                    Title = "Type with the pen", Text = "Press pen button " + opens + " twice quickly. A keyboard opens. Slide to a key and tap, like clicking anything else. Try typing \"hello\".",
+                    Title = "Type with the pen", Text = "Press pen button " + opens + " twice quickly. A keyboard opens. Slide to a key and " + (TapsClick ? "tap" : "press pen button 1") + ", like clicking anything else. Try typing \"hello\".",
                     Show = Practice, Input = KeyboardPress, Done = () => practice != null && practice.Text.Trim().Length >= 3, Leave = Host.HideKeyboard
                 });
             int menuButton = MenuButton();
@@ -168,7 +175,7 @@ namespace Penchant.Ui
 
         // ---- moving through the steps ----
 
-        protected override void Rebuild() { if (index < 2) Steps = Build(); }   // the steps depend on the tablet, and on how it should move
+        protected override void Rebuild() { if (index < 3) Steps = Build(); }   // the steps depend on the tablet, and on how it should move
 
         protected override void Completed() { Finish(); }
 
@@ -319,9 +326,26 @@ namespace Penchant.Ui
         {
             frame = null;
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            row.Children.Add(Option("\uEFA5", "Like a touchpad", "Touch to move, tap to click. Lift the pen and the cursor stays put. Best for everyday use.", Touch, () => PickMovement(true)));
+            row.Children.Add(Option("\uEFA5", "Like a touchpad", "Touch to move, lift to stop. Lift the pen and the cursor stays put. Best for everyday use.", Touch, () => PickMovement(true)));
             row.Children.Add(Option("\uE70F", "Hovering", "The cursor follows the pen through the air, and touching clicks. Quick, but takes a steadier hand.", !Touch, () => PickMovement(false)));
             return Centre(row);
+        }
+
+        UIElement ChooseClicking()
+        {
+            frame = null;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(Option("\uE962", "With the pen buttons", "Button 1 clicks, button 2 right-clicks. Hold button 1 and slide to drag, hold button 2 and slide to scroll.", !S.Current.TapClick, () => PickClicking(false)));
+            row.Children.Add(Option("\uE815", "By tapping too", "Tap to click, tap twice to double-click. Short, quick slides can sometimes count as a tap.", S.Current.TapClick, () => PickClicking(true)));
+            return Centre(row);
+        }
+
+        void PickClicking(bool taps)
+        {
+            Host.Engine.ReleaseAll();
+            S.Current.TapClick = taps;
+            peaks.Clear(); drifts.Clear(); gaps.Clear();
+            stage.Content = ChooseClicking();
         }
 
         void PickMovement(bool touch)
@@ -383,7 +407,8 @@ namespace Penchant.Ui
             row("Speed", sweeps.Count == 0 ? "not measured" : "you sweep " + sweeps.Average().ToString("0") + " mm", f => f.Speed.ToString("0"));
             row("Smoothing", double.IsNaN(shake) ? "not measured" : shake.ToString("0.00") + " mm of shake", f => f.Smoothing.ToString("0"));
             row("Acceleration", "fast strokes go further", f => f.Acceleration.ToString("0"));
-            if (Touch) row("Tap-and-drag time", gaps.Count == 0 ? "not measured" : "from your double-taps", f => f.TapDrag.ToString("0.00") + " s");
+            if (Touch && !TapsClick) row("Clicking", "taps don't click", f => "Buttons");
+            else if (Touch) row("Tap-and-drag time", gaps.Count == 0 ? "not measured" : "from your double-taps", f => f.TapDrag.ToString("0.00") + " s");
             else
             {
                 row("Tap pressure", peaks.Count == 0 ? "not measured" : "your lightest tap: " + peaks.Min().ToString("0") + "%", f => f.TipPressure.ToString("0") + "%");
@@ -424,6 +449,7 @@ namespace Penchant.Ui
         }
 
         /// <summary>For screenshots: as if someone had done every step.</summary>
+        internal int Count { get { return Steps.Count; } }
         internal void Pretend()
         {
             sweeps.AddRange(new[] { 58.0, 63, 61 });

@@ -44,13 +44,75 @@ namespace Penchant.Tests
             Wait(60);
         }
 
-        public static int Run()
+        static void PressPen(Host host, int button)
         {
-            try { return Steps(); }
+            Guard();
+            var m = host.Tablet.Model;
+            foreach (int b in new[] { button, 0 }) { host.Engine.Process(new Penchant.Tablets.TabletReport { HasPen = true, X = (int)m.MaxX / 2, Y = (int)m.MaxY / 2, PenButtons = b }, host.Now); Wait(50); }
+        }
+
+        static void WriteWord(Host host, string word)
+        {
+            Guard();
+            var model = host.Tablet.Model;
+            Action<double, double, int> send = (x, y, pressure) =>
+            {
+                host.Engine.Process(new Penchant.Tablets.TabletReport { HasPen = true, X = (int)(x / model.Width * model.MaxX), Y = (int)(y / model.Height * model.MaxY), Pressure = pressure }, host.Now);
+            };
+            double sent = host.Now;
+            foreach (var s in Hand.Write(word))
+            {
+                for (int i = 0; i < s.Count; )
+                {
+                    for (; sent < host.Now && i < s.Count; sent += 0.004, i++) send(s[i].X, s[i].Y, 2500);
+                    Wait(5);
+                }
+                send(s[s.Count - 1].X, s[s.Count - 1].Y, 0);
+                for (int i = 0; i < 4; i++) { Wait(20); host.Engine.Tick(host.Now); }
+                sent = host.Now;
+            }
+            for (int i = 0; i < 70; i++) { Wait(20); host.Engine.Tick(host.Now); }
+        }
+
+        /// <summary>onlyWriting: just the handwriting, which leaves the mouse and clipboard alone.</summary>
+        public static int Run(bool onlyWriting)
+        {
+            try { return Steps(onlyWriting); }
             catch (NotInFront) { Console.WriteLine("Stopped: another window is in front, and the test won't type into it."); return 1; }
         }
 
-        static int Steps()
+        static void Writing(Host host, Window window, TextBox box)
+        {
+            // Handwriting, all the way from tablet reports to typed text.
+            host.Engine.SetTablet(host.Tablet.Model);
+            host.Engine.Settings.Handwriting = true;
+            box.Clear();
+            box.Focus();
+            WriteWord(host, "hello");
+            Check("a written word is typed: \"" + box.Text + "\"", box.Text.ToLowerInvariant() == "hello");
+            WriteWord(host, "there");
+            Check("the next one gets a space: \"" + box.Text + "\"", box.Text.ToLowerInvariant() == "hello there");
+            Action press = () => { PressPen(host, 1); PressPen(host, 1); Wait(300); };
+            press();
+            Check("pressing twice deletes the last word: \"" + box.Text + "\"", box.Text.ToLowerInvariant() == "hello");
+            press();
+            Check("and then the one before: \"" + box.Text + "\"", box.Text == "");
+            var secret = new PasswordBox();
+            window.Content = secret;
+            Wait(100);
+            secret.Focus();
+            WriteWord(host, "hello");
+            Check("never in a password box", secret.Password == "");
+            var button = new Button { Content = "Not a text box" };
+            window.Content = button;
+            Wait(100);
+            button.Focus();
+            int before = host.Engine.CurrentInk() == null ? 0 : 1;
+            WriteWord(host, "hello");
+            Check("nor where there is nothing to type into", before == 0 && host.Engine.CurrentInk() == null);
+        }
+
+        static int Steps(bool onlyWriting)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Theme.Load(app.Resources);
@@ -74,6 +136,7 @@ namespace Penchant.Tests
             Guard();
             box.Focus();
 
+            if (onlyWriting) { Writing(host, window, box); window.Close(); return failures; }
             var board = new Board(host);
             board.Open();
             Wait(300);
@@ -103,6 +166,8 @@ namespace Penchant.Tests
             host.ReadAloud();
             Check("asking again stops it", !host.IsReading);
             if (mine != null) Clipboard.SetText(mine);
+
+            Writing(host, window, box);
             window.Close();
 
             // The shooting range has to read relative movement the way games do.

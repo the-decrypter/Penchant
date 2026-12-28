@@ -13,10 +13,11 @@ namespace Penchant.Core
 
         public void Reset() { started = false; }
 
-        public double Next(double x, double dt, double minCutoff, double beta)
+        /// <param name="react">How soon it notices the pen speeding up, in Hz.</param>
+        public double Next(double x, double dt, double minCutoff, double beta, double react = 1)
         {
             if (!started) { started = true; value = x; speed = 0; return x; }
-            speed += Alpha(1.0, dt) * ((x - value) / dt - speed);
+            speed += Alpha(react, dt) * ((x - value) / dt - speed);
             value += Alpha(minCutoff + beta * Math.Abs(speed), dt) * (x - value);
             return value;
         }

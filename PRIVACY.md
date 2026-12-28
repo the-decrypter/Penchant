@@ -1,6 +1,6 @@
 # Privacy policy
 
-Last changed: 27 December 2026
+Last changed: 28 December 2026
 
 Penchant has no accounts, no ads and no analytics. Its developer receives no information about you or how you use it.
 
@@ -25,6 +25,8 @@ To stop this, turn off *Update automatically*, either on the last page of the se
 While it runs, Penchant looks at which app is in front, to switch profiles and to warn you when Windows blocks the pen, and at whether other tablet drivers are running. It doesn't record either. It never records what you type or draw. The shortcut box reads keys only while you press *Record*.
 
 The on-screen keyboard remembers the word you are in the middle of, to suggest endings from a fixed list, and forgets it when the word is done. *Read selection aloud* copies the selected text for a moment, puts back the text, picture or files that were on your clipboard, and speaks with the voices in Windows. None of this is saved or sent anywhere.
+
+With *Type what I write* or write mode on, Penchant keeps your latest pen strokes in memory to see whether they make a word. The handwriting recogniser in Windows reads them on your PC, and they are forgotten once the word is typed or dismissed. To type only where it makes sense, Penchant asks Windows whether a text box is selected. It doesn't look at what is in it, and never types in password boxes.
 
 *Voice typing* opens the feature built into Windows. Microsoft provides it and may process your speech online, under its [privacy statement](https://privacy.microsoft.com/privacystatement). Penchant doesn't hear or receive it.
 

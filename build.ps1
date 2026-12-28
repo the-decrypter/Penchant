@@ -8,7 +8,7 @@ Set-Location $PSScriptRoot
 $version = (Get-Content VERSION).Trim()
 $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $references = 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll', 'System.Xaml.dll',
-    'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll', 'WPF\UIAutomationTypes.dll', 'WPF\System.Speech.dll' | ForEach-Object { "/r:$framework\$_" }
+    'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll', 'WPF\UIAutomationTypes.dll', 'WPF\UIAutomationClient.dll', 'WPF\System.Speech.dll' | ForEach-Object { "/r:$framework\$_" }
 $resources = '/resource:src\Tablets\tablets.json,tablets.json', '/resource:src\Ui\Theme.xaml,Theme.xaml', '/resource:src\Ui\words.txt,words.txt'
 
 New-Item -ItemType Directory -Force build | Out-Null

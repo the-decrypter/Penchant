@@ -29,12 +29,14 @@ namespace Penchant.Ui
             Show(0);
         }
 
+        bool TapsClick { get { return S.Current.TapClick || Model.PenButtons == 0; } }
+
         List<Step> Build()
         {
-            return new List<Step> {
+            var all = new List<Step> {
                 new Step
                 {
-                    Title = "Pen gestures", Text = "Your pen can do more than tap. This takes a minute and measures your own hand, so gestures only fire when you mean them.",
+                    Title = "Pen gestures", Text = "Your pen can do more than tap. " + (TapsClick ? "This takes a minute and measures your own hand, so gestures only fire when you mean them." : "Only the pen buttons click, so these are the ones along the edges.") + "",
                     Show = Overview, Done = () => Host.Tablet.State == Tablets.TabletState.Connected
                 },
                 new Step
@@ -54,6 +56,8 @@ namespace Penchant.Ui
                 new Step { Title = "Touch and hold", Text = "Touch one spot, keep still until the circle fills, and lift. Twice. This also right-clicks, whatever the pressure.", Show = () => { holds.Clear(); touching = false; return Counter(Holds, () => holds.Count); }, Sample = Hold, Done = () => holds.Count >= Holds, Taps = true, Needed = true },
                 new Step { Title = "Zoom", Text = "Touch down right at the left edge of the tablet and slide up to zoom in, down to zoom out. Try it on this shape.", Show = Shape, Sample = Zoom, Done = () => zoomed > 25, Taps = true },
                 new Step { Title = "What you'll get", Text = "Turn off anything you don't want. All of it is under Experiments, from the taskbar icon.", Show = Choices, Done = () => true } };
+            if (!TapsClick) all.RemoveAll(s => s.Title == "Slide around" || s.Title == "Tap normally" || s.Title == "Now tap hard" || s.Title == "Touch and hold");
+            return all;
         }
 
         protected override string Praise { get { return index > 1 && index < Steps.Count - 1 ? "Got it." : ""; } }
@@ -142,10 +146,10 @@ namespace Penchant.Ui
             {
                 Width = 480,
                 Children = {
-                    Kit.Card(Kit.Row("Right click", "Tap hard, or touch and hold", null, "\uE962")),
+                    TapsClick ? Kit.Card(Kit.Row("Right click", "Tap hard, or touch and hold", null, "\uE962")) : Kit.Card(Kit.Row("Corners", "Tap a corner for an action you choose", null, "\uE744")),
                     Kit.Card(Kit.Row("Zoom", "Slide along the left edge", null, "\uE8A3")),
                     Kit.Card(Kit.Row("Scroll sideways", "Slide along the top edge", null, "\uE8AB")),
-                    Kit.Card(Kit.Row("Grab and drag", "Press harder while sliding", null, "\uE7C2")) }
+                    TapsClick ? Kit.Card(Kit.Row("Grab and drag", "Press harder while sliding", null, "\uE7C2")) : Kit.Card(Kit.Row("Gliding", "Scrolling carries on for a moment when you lift", null, "\uE74B")) }
             });
         }
 
@@ -160,12 +164,12 @@ namespace Penchant.Ui
         UIElement Choices()
         {
             frame = null;
-            fit = Learn(slides, soft, hard);
-            bool clear = fit.Hard > 0;
+            fit = TapsClick ? Learn(slides, soft, hard) : Host.GestureFit ?? new GestureFit();
+            bool clear = fit.Hard > 0 && soft.Count > 0;
             string pressure = clear ? "Hard is " + fit.Hard.ToString("0") + "% and up. Your normal taps reach " + soft.Max().ToString("0") + "%" : "Your hard and normal taps were too alike to tell apart, so this stays off";
             var stack = Kit.Stack(
-                clear ? Kit.Switch("Tap hard to right-click", pressure, S.HardRight, v => S.HardRight = v) : Kit.Card(Kit.Row("Tap hard to right-click", pressure, null)),
-                Kit.Switch("Touch and hold to right-click", "Keep still for half a second, then lift", S.HoldRight, v => S.HoldRight = v),
+                !TapsClick ? null : clear ? Kit.Switch("Tap hard to right-click", pressure, S.HardRight, v => S.HardRight = v) : Kit.Card(Kit.Row("Tap hard to right-click", pressure, null)),
+                !TapsClick ? null : Kit.Switch("Touch and hold to right-click", "Keep still for half a second, then lift", S.HoldRight, v => S.HoldRight = v),
                 clear ? Kit.Switch("Press hard to grab", "Press harder while touching to pick something up, lift to let go", S.HardGrab, v => S.HardGrab = v) : null,
                 Kit.Switch("Zoom along the left edge", null, S.ZoomEdge, v => S.ZoomEdge = v),
                 Kit.Switch("Scroll sideways along the top edge", null, S.SideEdge, v => S.SideEdge = v),

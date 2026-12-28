@@ -34,6 +34,8 @@ namespace Penchant.Tests
         public void Turn(int x, int y) { TurnedX += x; TurnedY += y; }
         public void WheelSide(int d) { Log.Add("side" + Math.Sign(d)); }
         public bool CursorShown() { return Cursor; }
+        public int Beeps;
+        public void Beep(Edges side) { Beeps++; }
         public void ShowHint(string text) { Hint = text; }
     }
 
@@ -55,6 +57,8 @@ namespace Penchant.Tests
             Engine = new Engine(Out, Settings);
             Engine.SetTablet(TabletModel.All.Single(t => t.Name == "VEIKK VK430"));
         }
+
+        public double Time { get { return time; } }
 
         public Rig Wait(double seconds) { time += seconds; Engine.Tick(time); return this; }
 
@@ -109,15 +113,20 @@ namespace Penchant.Tests
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--penload") return PenLoad.Run();
             if (args.Length == 2 && args[0] == "--screens") { Screens.Save(args[1]); return 0; }
             if (args.Length == 2 && args[0] == "--replay") { Replay(args[1]); return 0; }
-            if (args.Length == 1 && args[0] == "--live") return Live.Run();
+            if (args.Length == 1 && args[0] == "--write") return ReadHand();
+            if (args.Length > 0 && args[0] == "--live") return Live.Run(args.Length > 1);
             Movement();
             Clicks();
             Buttons();
             Touchpad();
             DoublePresses();
             Blinks();
+            ButtonsOnly();
+            Written();
+            Beeping();
             Gestures();
             GameMode();
             Range();
@@ -162,6 +171,12 @@ namespace Penchant.Tests
             s.Pen(50, 40);
             for (int i = 0; i < 100; i++) s.Pen(50 + (i % 2 == 0 ? 0.1 : -0.1), 40);
             Check("smoothing holds a shaky pen still", About(s.Out.X, 500, 1));
+
+            // 60 mm/s at 250 reports a second, at the usual smoothing.
+            var sliding = new OneEuroFilter();
+            double at = 0, shown = 0;
+            for (int i = 0; i < 60; i++) { at += 0.24; shown = sliding.Next(at, 0.004, 0.8 * 25 * Math.Pow(0.03, 0.43), 0.8, 3); }
+            Check("the cursor stays within half a millimetre of a sliding pen", at - shown < 0.5);
         }
 
         static void Clicks()
@@ -211,6 +226,7 @@ namespace Penchant.Tests
         {
             var r = new Rig();
             r.Settings.Current.Touchpad = true;
+            r.Settings.Current.TapClick = true;
             return r;
         }
 
@@ -334,6 +350,210 @@ namespace Penchant.Tests
             Same("losing it for longer lets go", "left+ left-", r.Out.Text);
         }
 
+        static Rig PlainRig()
+        {
+            var r = TouchRig();
+            r.Settings.Current.TapClick = new Profile().TapClick;
+            return r;
+        }
+
+        static Rig WritingRig(List<InkStep> steps, bool agree)
+        {
+            var r = PlainRig();
+            r.Settings.Handwriting = true;
+            r.Engine.Inked += (step, word, ink) => { steps.Add(step); if (step == InkStep.Maybe && agree) r.Engine.TakeInk(word); };
+            return r;
+        }
+
+        static void Draw(Rig r, List<List<InkPoint>> ink)
+        {
+            foreach (var s in ink)
+            {
+                r.Pen(s[0].X, s[0].Y);
+                foreach (var p in s) r.Pen(p.X, p.Y, 1500);
+                r.Pen(s[s.Count - 1].X, s[s.Count - 1].Y).Wait(0.06);
+            }
+        }
+
+        static void Written()
+        {
+            var steps = new List<InkStep>();
+            var r = WritingRig(steps, true);
+            Draw(r, Hand.Write("hello"));
+            Check("writing a word is noticed and puts the cursor back", steps.Contains(InkStep.Maybe) && steps.Contains(InkStep.Changed) && r.Out.X == 500 && r.Out.Y == 500);
+            r.Wait(1).Wait(0.01);
+            Check("resting ends the word", steps[steps.Count - 1] == InkStep.Done && r.Engine.CurrentInk() == null && r.Out.Text == "");
+            r.Slide(40, 40, 60, 40).Pen(60, 40);
+            Check("and the pen points again", r.Out.X > 600);
+
+            steps.Clear();
+            r = WritingRig(steps, true);
+            Draw(r, Hand.Write("hello"));
+            r.Pen(50, 40, 0, 2).Pen(50, 40, 0, 2).Pen(50, 40).Wait(1.5);
+            Check("a pen button calls it off, and does nothing else", steps.Contains(InkStep.Stopped) && !steps.Contains(InkStep.Done) && r.Out.Text == "");
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.4);
+            Same("the next press is a click again", "left+ left-", r.Out.Text);
+
+            steps.Clear();
+            r = WritingRig(steps, false);
+            var windows = new Penchant.Windows.Handwriting();
+            bool scribbled = false;
+            r.Engine.Inked += (step, word, ink) => { if (Penchant.Windows.Handwriting.Convincing(windows.Read(ink), windows.Words)) scribbled = true; };
+            for (int i = 0; i < 6; i++) r.Slide(30, 40, 60, 42, 15).Pen(60, 42).Wait(0.1);
+            for (int i = 0; i < 6; i++) r.Slide(50, 30, 52, 55, 15).Pen(52, 55).Wait(0.1);
+            int slides = steps.Count;
+            r.Tap(50, 40).Wait(0.1).Tap(50, 40).Wait(0.1).Slide(50, 40, 60, 60).Slide(60, 60, 40, 30).Pen(40, 30).Wait(1);
+            Check("sliding doesn't look like writing", slides == 0);
+            // A scribble may, but then it doesn't read as a word.
+            Check("and a scribble isn't a word", !scribbled);
+
+            steps.Clear();
+            r = WritingRig(steps, true);
+            r.Settings.Handwriting = false;
+            Draw(r, Hand.Write("hello"));
+            Check("it's off unless asked for", steps.Count == 0 && !new Settings().Handwriting);
+
+            // Taking a word back.
+            steps.Clear();
+            r = WritingRig(steps, true);
+            Draw(r, Hand.Join("hello", 99, 0.3, 0.2, 1));
+            r.Wait(1).Wait(0.01);
+            Check("joined-up writing is noticed too", steps.Contains(InkStep.Done));
+            r.Engine.AllowErase(r.Time);
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.5);
+            Check("pressing twice after a word deletes it, without clicking", steps[steps.Count - 1] == InkStep.Erase && r.Out.Text == "");
+            r.Engine.AllowErase(r.Time);
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.5);
+            Same("pressing once still clicks", "left+ left-", r.Out.Text);
+            r.Out.Log.Clear();
+            r.Engine.AllowErase(r.Time);
+            r.Pen(50, 40, 0, 1).Wait(0.1).Pen(50, 40, 0, 1).Wait(0.1).Pen(50, 40, 0, 1).Wait(0.1).Pen(50, 40, 0, 1).Wait(0.1).Pen(50, 40, 0, 1);
+            Same("holding it still holds", "left+", r.Out.Text);
+            r.Pen(50, 40).Wait(0.1);
+            Same("until it's let go", "left+ left-", r.Out.Text);
+            r.Out.Log.Clear();
+            r.Wait(7).Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.05).Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.1);
+            Same("later it's an ordinary double-click", "left+ left- left+ left-", r.Out.Text);
+
+            // Write mode, from a button.
+            steps.Clear();
+            r = WritingRig(steps, true);
+            r.Settings.Handwriting = false;
+            r.Settings.Current.Normal["button1"] = new Binding(Actions.Write);
+            r.Button(1, true).Button(1, false);
+            int x = r.Out.X;
+            Draw(r, Hand.Write("hi"));
+            r.Wait(1).Wait(0.01);
+            Check("write mode writes whatever it is, and stays on", steps[0] == InkStep.On && steps.Contains(InkStep.Done) && r.Engine.WriteMode && r.Out.X == x);
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.5);
+            Check("deleting works in write mode, and stays in it", steps[steps.Count - 1] == InkStep.Erase && r.Engine.WriteMode);
+            r.Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.5);
+            Check("the other button twice leaves it", steps[steps.Count - 1] == InkStep.Off && !r.Engine.WriteMode && r.Out.Text == "");
+            r.Engine.ToggleWriting(r.Time);
+            Check("the keyboard's button can start it", r.Engine.WriteMode);
+            r.Button(1, true).Button(1, false);
+            Check("the button turns it off", steps[steps.Count - 1] == InkStep.Off && !r.Engine.WriteMode);
+
+            var known = new Penchant.Windows.Dictionary();
+            Func<string, int, bool> sure = (t, d) => Penchant.Windows.Handwriting.Convincing(new Penchant.Windows.Handwriting.Reading { Text = t, Doubt = d }, known);
+            Check("only real words start it", sure("hello", 0) && sure("to", 1) && sure("the time", 1) && sure("hello", 2) && !sure("zxea", 1) && !sure("ax", 1) && !sure("ll", 0) && !sure("111", 0) && !sure("wv", 0) && !sure("--", 0) && !sure("", 0));
+        }
+
+        static void Beeping()
+        {
+            var r = PlainRig();
+            r.Slide(50, 40, 2, 40, 60);
+            Check("no beeps unless asked for", r.Out.Beeps == 0);
+            r.Settings.EdgeBeep = true;
+            r.Pen(2, 40).Wait(0.3).Slide(50, 40, 20, 40, 40);
+            Check("quiet in the middle", r.Out.Beeps == 0);
+            r.Slide(20, 40, 1, 40, 200);
+            int beeps = r.Out.Beeps;
+            Check("beeps near the edge", beeps >= 2);
+            for (int i = 0; i < 200; i++) r.Pen(1, 40, 800);
+            Check("but not while the pen rests there", r.Out.Beeps <= beeps + 1);
+        }
+
+        /// <summary>Tests.exe --write   how well Windows reads the made-up handwriting.</summary>
+        static int ReadHand()
+        {
+            var reader = new Penchant.Windows.Handwriting();
+            if (!reader.Available) { Console.WriteLine("no handwriting recogniser here"); return 0; }
+            int right = 0, taken = 0, seen = 0, all = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            foreach (string word in "hello there what time are you coming to dinner tonight please bring the blue car home friend maybe later good night in my hi to be".Split(' '))
+                for (int seed = 1; seed <= 3; seed++)
+                {
+                    var ink = Hand.Write(word, seed == 2 ? 3 : seed == 3 ? 7 : 5, 12, 40, seed);
+                    var r = reader.Read(ink);
+                    bool same = r.Text.ToLowerInvariant() == word, shaped = Writer.LooksWritten(ink), sure = Penchant.Windows.Handwriting.Convincing(r, reader.Words);
+                    all++; if (same) right++; if (shaped) seen++; if (shaped && sure) taken++;
+                    if (!same || !shaped || !sure) Console.WriteLine("{0} #{1}: read \"{2}\" doubt {3}{4}{5}", word, seed, r.Text, r.Doubt, shaped ? "" : ", shape missed", sure ? "" : ", not convinced");
+                }
+            string[] kinds = { "half joined, tidy", "half joined, messy", "cursive, tidy", "cursive, leaning", "cursive, messy", "cursive, very messy" };
+            for (int kind = 0; kind < kinds.Length; kind++)
+            {
+                int good = 0, noticed = 0, total = 0;
+                var wrong = new List<string>();
+                clock.Restart();
+                foreach (string word in "hello there what time are you coming dinner tonight please bring blue home friend maybe later good night because water window music phone school money party number people".Split(' '))
+                    for (int seed = 1; seed <= 3; seed++)
+                    {
+                        var ink = Hand.Join(word, kind < 2 ? 2 + seed % 2 : 99, kind == 3 ? 0.55 : kind > 3 ? 0.3 : 0.15, kind == 1 || kind == 4 ? 0.7 : kind == 5 ? 1.3 : 0.2, seed);
+                        var r = reader.Read(ink);
+                        total++;
+                        if (r.Text.ToLowerInvariant() == word) good++; else wrong.Add(word + ">" + r.Text + "/" + r.Doubt);
+                        if (Writer.LooksWritten(ink) && Penchant.Windows.Handwriting.Convincing(r, reader.Words)) noticed++;
+                    }
+                Console.WriteLine("{0,-20} {1}/{2} right, {3} noticed on their own, {4:0} ms   {5}", kinds[kind], good, total, noticed, clock.Elapsed.TotalMilliseconds / total, string.Join(" ", wrong.Take(9)));
+            }
+            Console.WriteLine("{0} words: {1} read right, {2} shaped like writing, {3} noticed on their own, {4:0} ms each", all, right, seen, taken, clock.Elapsed.TotalMilliseconds / all);
+            return 0;
+        }
+
+        static void ButtonsOnly()
+        {
+            var r = PlainRig();
+            r.Tap(50, 40).Wait(0.1).Tap(50, 40, 6000, 3, 14).Wait(0.1).Slide(50, 40, 53, 40, 12).Pen(53, 40).Wait(0.1).Tap(50, 40).Wait(0.05).Slide(50, 40, 60, 40).Pen(60, 40).Wait(0.4);
+            Same("nothing the pen's tip does clicks", "", r.Out.Text);
+
+            r = PlainRig();
+            r.Slide(50, 40, 50.6, 40, 6).Pen(50.6, 40, 800);
+            Check("small moves count from the start", r.Out.X >= 503);
+
+            r = PlainRig();
+            r.Slide(40, 40, 50, 40);
+            int x = r.Out.X;
+            for (int i = 0; i < 30; i++) r.Pen(50, 40, 800);
+            int rest = r.Out.X;
+            r.Slide(50, 40, 50.6, 40.2, 5).Pen(50.6, 40).Gone().Wait(0.034).Pen(50.6, 40).Pen(50.7, 40, 0, 1).Slide(50.7, 40, 51, 40, 8, 800, 1);
+            Check("the nudge of pressing the button is taken back", r.Out.Text == "left+" && About(r.Out.X, rest, 1) && rest > x - 3);
+            r.Slide(51, 40, 61, 40, 20, 800, 1);
+            Check("holding it and sliding drags", r.Out.X > rest + 60);
+            r.Pen(61, 40, 0, 1).Wait(0.1).Pen(30, 40, 0, 1).Slide(30, 40, 40, 40, 20, 800, 1);
+            Check("lifting and carrying on keeps hold", r.Out.X > rest + 140 && r.Out.Text == "left+");
+            r.Pen(40, 40).Wait(0.1);
+            Same("until the button is let go", "left+ left-", r.Out.Text);
+
+            r = PlainRig();
+            r.Slide(40, 40, 50, 40).Pen(50, 40, 800, 2);
+            x = r.Out.X;
+            r.Slide(50, 40, 50, 60, 20, 800, 2).Pen(50, 60).Wait(0.4);
+            Check("holding pen button 2 and sliding scrolls, without a right click", r.Out.Text.StartsWith("wheel-1") && !r.Out.Text.Contains("right") && About(r.Out.X, x, 3));
+            r.Out.Log.Clear();
+            r.Pen(50, 60, 0, 2).Pen(50, 60).Wait(0.4);
+            Same("pressing it still right-clicks", "right+ right-", r.Out.Text);
+            r.Out.Log.Clear();
+            r.Settings.Current.Double.Clear();
+            r.Pen(50, 60, 0, 2).Pen(50, 60).Pen(50, 60);
+            Same("straight away when it has no second job", "right+ right-", r.Out.Text);
+
+            r = PlainRig();
+            r.Engine.ListenOnly = true;
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.4);
+            Same("the guides can be clicked through with pen button 1", "left+ left-", r.Out.Text);
+        }
+
         static Rig GestureRig()
         {
             var r = TouchRig();
@@ -398,6 +618,7 @@ namespace Penchant.Tests
             r.Settings.Profiles.Add(Penchant.Core.Settings.GameProfile());
             r.Settings.Active = r.Settings.Profiles.Count - 1;
             r.Settings.Current.Smoothing = 0;
+            r.Settings.Current.TapClick = true;
             r.Settings.Current.GameTurn = 10;
             r.Settings.Current.GameSens = 10;       // Fortnite: 0.05555 degrees a count, 6481 counts a turn
             r.Out.Cursor = false;
@@ -457,12 +678,17 @@ namespace Penchant.Tests
             {
                 var output = new FakeOutput();
                 var settings = Penchant.Core.Settings.Default();
+                settings.Current.TapClick = gestures;
                 settings.Gestures = gestures;
                 settings.Fits["VEIKK VK430 V2"] = new GestureFit { Hard = 72 };
                 var engine = new Engine(output, settings);
                 engine.SetTablet(TabletModel.All.Single(t => t.Name == "VEIKK VK430 V2"));
                 var seen = new List<string>();
                 engine.Requested += c => seen.Add(c.ToString());
+                // Nothing in the recording is handwriting, so nothing should be taken for it.
+                var reader = new Penchant.Windows.Handwriting();
+                settings.Handwriting = !gestures;
+                engine.Inked += (s, word, ink) => { var read = reader.Read(ink); seen.Add("ink:" + read.Text + "/" + read.Doubt + (Penchant.Windows.Handwriting.Convincing(read, reader.Words) ? " TAKEN" : "")); };
                 var decoder = new Decoder("VeikkReportParser");
                 string step = "";
                 double last = 0;

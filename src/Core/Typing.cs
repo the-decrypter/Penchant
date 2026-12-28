@@ -44,7 +44,7 @@ namespace Penchant.Core
                 .Select(w => shout ? w.ToUpper() : capital || w.StartsWith("i'", StringComparison.Ordinal) ? char.ToUpper(w[0]) + w.Substring(1) : w).ToList();
         }
 
-        static List<string> Words
+        public static List<string> Words
         {
             get
             {

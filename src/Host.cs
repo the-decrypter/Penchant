@@ -57,6 +57,8 @@ namespace Penchant
         Reader reader;
         GestureSetup gestureSetup;
         GameSetup gameSetup;
+        EdgeTrainer edgeTrainer;
+        readonly Scribe scribe;
         Process trainer;
         double panelClosed = -1, lastReport = -10, nextUpdateCheck = 30;
         bool? announced;
@@ -80,6 +82,7 @@ namespace Penchant
             menu = new MenuOverlay();
             edge = new EdgeOverlay();
             hint = new HintOverlay();
+            scribe = new Scribe(this);
             if (preview) { Tablet.Pretend(TabletModel.All.First(t => t.Name == "VEIKK VK430 V2")); return; }
 
             Engine.Requested += c => ui.BeginInvoke((Action)(() => Handle(c)));
@@ -174,7 +177,7 @@ namespace Penchant
                 nextUpdateCheck = Now + 24 * 3600;
                 Updater.Check();
             }
-            if (s.AutoUpdate && Updater.Ready != null && Now - lastReport > 300 && panel == null && tutorial == null && gestureSetup == null && gameSetup == null && trainer == null && checkup == null && (board == null || !board.IsVisible) && (reader == null || !reader.IsVisible)) InstallUpdate();
+            if (s.AutoUpdate && Updater.Ready != null && Now - lastReport > 300 && panel == null && tutorial == null && gestureSetup == null && gameSetup == null && edgeTrainer == null && trainer == null && checkup == null && (board == null || !board.IsVisible) && (reader == null || !reader.IsVisible)) InstallUpdate();
         }
 
         void FollowApp(string app)
@@ -233,7 +236,7 @@ namespace Penchant
         void Handle(Command command)
         {
             if (command == Command.OpenPanel) { ShowPanel(); return; }
-            if (command == Command.Keyboard) { ToggleKeyboard(); return; }
+            if (command == Command.Keyboard) { if (Engine.Settings.WriteKeyboard && (board == null || !board.IsVisible)) Engine.ToggleWriting(Now); else ToggleKeyboard(); return; }
             if (command == Command.ReadAloud) { ReadAloud(); return; }
             if (command == Command.TouchpadChanged)
             {
@@ -332,6 +335,7 @@ namespace Penchant
         public void ShowTutorial()
         {
             HideKeyboard();
+            if (edgeTrainer != null) edgeTrainer.Close();
             if (gestureSetup != null) gestureSetup.Close();
             if (gameSetup != null) gameSetup.Close();
             if (tutorial == null) { tutorial = new Tutorial(this); tutorial.Show(); }
@@ -364,7 +368,7 @@ namespace Penchant
         public void ShowGestureSetup()
         {
             HideKeyboard();
-            if (tutorial != null || gameSetup != null) return;
+            if (tutorial != null || gameSetup != null || edgeTrainer != null) return;
             if (gestureSetup == null)
             {
                 gestureSetup = new GestureSetup(this);
@@ -374,12 +378,25 @@ namespace Penchant
             gestureSetup.Activate();
         }
 
+        public void ShowEdgeTrainer()
+        {
+            HideKeyboard();
+            if (tutorial != null || gameSetup != null || gestureSetup != null || checkup != null) return;
+            if (edgeTrainer == null)
+            {
+                edgeTrainer = new EdgeTrainer(this);
+                edgeTrainer.Closed += delegate { edgeTrainer = null; Refresh(); };
+                edgeTrainer.Show();
+            }
+            edgeTrainer.Activate();
+        }
+
         public Profile GameProfile { get { return Engine.Settings.Profiles.Find(p => p.Game); } }
 
         public void ShowGameSetup()
         {
             HideKeyboard();
-            if (tutorial != null || gestureSetup != null) return;
+            if (tutorial != null || gestureSetup != null || edgeTrainer != null) return;
             if (gameSetup == null)
             {
                 gameSetup = new GameSetup(this);
@@ -662,6 +679,7 @@ namespace Penchant
             Native.GetCursorPos(out p);
             ui.BeginInvoke((Action)(() => hint.Present(p.X, p.Y, text)));
         }
+        void IOutput.Beep(Edges side) { Beeper.Play((side & (Edges.Left | Edges.Right)) != 0 ? 880 : 660, (int)Engine.Settings.BeepVolume); }
         void IOutput.HideMenu() { ui.BeginInvoke((Action)(() => menu.Hide())); }
         void IOutput.ShowEdges(int x, int y, Edges edges) { ui.BeginInvoke((Action)(() => edge.Present(x, y, edges, Engine.Settings.HintSize))); }
     }

@@ -24,16 +24,19 @@ namespace Penchant.Tests
             {
                 var panel = new Panel(host);
                 panel.Show(page);
+                if (page == "home") panel.Pretend();
                 Draw((FrameworkElement)panel.Content, 380, 620, Path.Combine(folder, "panel-" + page + ".png"));
             }
             for (int i = 0; i < 13; i++)
             {
                 var t = new Tutorial(host);
                 t.Pretend();
+                if (i >= t.Count) { t.Close(); break; }
                 t.Show(i);
                 Draw((FrameworkElement)t.Content, 684, 521, Path.Combine(folder, "setup-" + i + ".png"));
                 t.Close();
             }
+            host.Engine.Settings.Current.TapClick = true;
             for (int i = 0; i < 8; i++)
             {
                 var g = new GestureSetup(host);
@@ -64,6 +67,18 @@ namespace Penchant.Tests
             Draw(new Trainer(0.05, false).Pretend(), 1280, 720, Path.Combine(folder, "trainer.png"));
 
             Draw(new Trainer(0.05, false).Pretend(Drill.Edit), 1280, 720, Path.Combine(folder, "trainer-edit.png"));
+
+            for (int i = 0; i < 3; i++)
+            {
+                var e = new EdgeTrainer(host);
+                e.Pretend();
+                e.Show(i);
+                Draw((FrameworkElement)e.Content, 684, 521, Path.Combine(folder, "edges-" + i + ".png"));
+                e.Close();
+            }
+            var writing = new WritePopup(host);
+            writing.Pretend("hello there", Hand.Write("hello there"));
+            Draw((FrameworkElement)writing.Content, 340, 176, Path.Combine(folder, "writing.png"));
 
             var checkup = new Checkup(host);
             Draw((FrameworkElement)checkup.Content, 744, 521, Path.Combine(folder, "check.png"));

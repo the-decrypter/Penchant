@@ -24,17 +24,17 @@ namespace Penchant.Core
             Menu = "Circle menu", Layer = "Tablet Control", Precision = "Precision (hold)",
             SwitchMode = "Switch mouse / tablet mode", NextProfile = "Next profile", Pause = "Pause / resume",
             OpenPanel = "Open settings", OpenFile = "Open program or file",
-            Keyboard = "On-screen keyboard", Dictate = "Voice typing", ReadAloud = "Read selection aloud", Touchpad = "Touchpad mode on / off", Modes = "Modes";
+            Keyboard = "On-screen keyboard", Dictate = "Voice typing", ReadAloud = "Read selection aloud", Touchpad = "Touchpad mode on / off", Modes = "Modes", Write = "Write words on / off";
 
         /// <summary>Only used inside the Modes ring. Value is the profile's number.</summary>
         internal const string UseProfile = "Use profile";
 
         public static readonly string[] All = {
             None, LeftClick, RightClick, MiddleClick, DoubleClick, Back, Forward, Scroll, ScrollUp, ScrollDown, Shortcut,
-            HoldCtrl, HoldShift, HoldAlt, Menu, Modes, Keyboard, Dictate, ReadAloud, Layer, Precision, Touchpad, SwitchMode, NextProfile, Pause, OpenPanel, OpenFile };
+            HoldCtrl, HoldShift, HoldAlt, Menu, Modes, Keyboard, Write, Dictate, ReadAloud, Layer, Precision, Touchpad, SwitchMode, NextProfile, Pause, OpenPanel, OpenFile };
 
         /// <summary>What a circle menu choice can do.</summary>
-        public static readonly string[] ForMenu = { Shortcut, Modes, Keyboard, Dictate, ReadAloud, Touchpad, DoubleClick, RightClick, MiddleClick, NextProfile, Pause, OpenPanel };
+        public static readonly string[] ForMenu = { Shortcut, Modes, Keyboard, Write, Dictate, ReadAloud, Touchpad, DoubleClick, RightClick, MiddleClick, NextProfile, Pause, OpenPanel };
     }
 
     /// <summary>Everything on a pen or tablet that can be pressed, turned or tapped.</summary>
@@ -73,6 +73,8 @@ namespace Penchant.Core
         public double TapDrag = 0.22;       // touchpad: seconds after a tap in which touching again starts a drag
         public bool EdgeScroll = true;      // touchpad: slide along the right edge to scroll
         public bool EdgeGlide = true;       // touchpad: keep dragging when the tablet runs out
+        public bool TapClick = false;       // touchpad: tapping clicks. Off, only buttons do
+        public bool ButtonScroll = true;    // touchpad: hold the right-click pen button and slide to scroll
         public double TapForgive = 100;     // touchpad: percent. Higher accepts sloppier taps
 
         public bool Game = false;           // sends turning the way a mouse does in games, instead of moving a cursor
@@ -155,6 +157,9 @@ namespace Penchant.Core
         public bool KeyboardTop = false;
         public bool KeyboardPen = false;    // while the keyboard is open, the tablet is the keyboard and hovering aims
         public bool Suggestions = true;
+        public bool Handwriting = false;    // notice words written in touchpad mode, and type them
+        public bool WriteKeyboard = false;  // whatever opens the keyboard starts write mode instead
+        public double WritePause = 0.9;     // seconds of rest that end a word
         public string Voice = "";           // empty: Windows' own choice
         public double VoiceSpeed = 0;       // -5..5
 
@@ -166,6 +171,8 @@ namespace Penchant.Core
         public Profile ParkedGame = null;   // game mode's profile while game mode is off
 
         public bool EdgeWarning = true;
+        public bool EdgeBeep = false;
+        public double BeepVolume = 40;      // percent
         public double EdgeMargin = 6;       // mm
         public double HintSize = 100;       // percent
         public bool AdminWarning = true;
@@ -269,6 +276,8 @@ namespace Penchant.Core
             }
             if (Menu == null || Menu.Count < 2) Menu = DefaultMenu();
             DoublePress = Clamp(DoublePress, 0.2, 0.8);
+            WritePause = Clamp(WritePause, 0.4, 3);
+            BeepVolume = Clamp(BeepVolume, 5, 100);
             KeyboardSize = Clamp(KeyboardSize, 70, 150);
             if (Version < 11 && !Menu.Exists(m => m.Action == Actions.Modes))
             {

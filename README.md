@@ -19,10 +19,11 @@ to the clock and nothing else.
 
 ## What it does
 
-- **Works like a touchpad.** Touch to move, tap to click, tap twice to double-click, lift and the cursor stays put. Prefer hovering, or a tablet that maps to the screen? Switch in a second, or automatically when an app such as osu! is in front.
+- **Works like a touchpad.** Touch to move, lift and the cursor stays put. The pen's buttons click, drag and scroll, so moving around never clicks by accident. Prefer tapping? That's one switch. Prefer hovering, or a tablet that maps to the screen? Switch in a second, or automatically when an app such as osu! is in front.
 - **Pen gestures** (experimental). Tap hard or hold to right-click, slide along an edge to zoom or scroll, press harder to grab. A short setup learns your own pressure first.
 - **Game mode and a 3D aim trainer** (experimental). Aim with the pen at the sensitivity you already use, and let the shooting range find your best speed. Some competitive games ignore or don't allow input from tablet software, so check their rules.
-- **A keyboard for the pen.** Press pen button 2 twice to open it, then type with taps.
+- **Handwriting.** Write a word on the tablet in any text box and it's typed. The recogniser is the one in Windows, so nothing leaves your PC.
+- **A keyboard for the pen.** Press pen button 2 twice to open it, then point and click the keys.
 - **Reads to you.** Select text anywhere and hear it, with the words lighting up as they're spoken.
 - **Setup that measures your hand.** A few minutes of sweeping and tapping, then try the recommended settings next to the basic ones and keep what feels best.
 - **Every button is yours.** Clicks, shortcuts, scrolling, precision mode, opening files. One button can act as a Ctrl key for the tablet, giving all the others a second job, and pressing twice can do something else again.

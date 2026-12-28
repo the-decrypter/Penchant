@@ -28,6 +28,7 @@ namespace Penchant.Ui
         readonly Dictionary<int, Border> buttonRows = new Dictionary<int, Border>();
         Action current;
         bool closing, dialogOpen;
+        PenView penView;
 
         Settings S { get { return host.Engine.Settings; } }
         Profile P { get { return S.Current; } }
@@ -56,7 +57,7 @@ namespace Penchant.Ui
 
             host.StateChanged += Refresh;
             host.Engine.InputChanged += OnInput;
-            Closed += delegate { host.StateChanged -= Refresh; host.Engine.InputChanged -= OnInput; };
+            Closed += delegate { if (penView != null) penView.Stop(); host.StateChanged -= Refresh; host.Engine.InputChanged -= OnInput; };
             PreviewKeyDown += delegate(object s, KeyEventArgs e)
             {
                 if (e.Key != Key.Escape) return;
@@ -117,11 +118,25 @@ namespace Penchant.Ui
 
         void Go(Action page, bool remember = true)
         {
-            if (remember && current != null) trail.Push(current);
+            bool deeper = remember && current != null, moved = deeper || current == null && IsLoaded;
+            if (deeper) trail.Push(current);
             current = page;
             buttonRows.Clear();
             page();
             body.ScrollToTop();
+            if (moved) SlideIn(deeper ? 24 : -24);
+        }
+
+        /// <summary>Going in comes from the right, going back from the left.</summary>
+        void SlideIn(double from)
+        {
+            var page = body.Content as UIElement;
+            if (page == null || !IsLoaded || !SystemParameters.ClientAreaAnimation) return;
+            var time = TimeSpan.FromMilliseconds(160);
+            var move = new TranslateTransform();
+            page.RenderTransform = move;
+            move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(from, 0, time) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, time));
         }
 
         void Back() { var page = trail.Pop(); current = null; Go(page, false); }
@@ -154,7 +169,7 @@ namespace Penchant.Ui
             var children = new List<UIElement> { TabletCard() };
             foreach (var issue in host.Issues()) children.Add(IssueCard(issue));
             children.Add(Kit.Choice("Profile", null, S.Profiles.Select(p => (object)p.Name).ToArray(), S.Active, i => { if (i >= 0) host.SelectProfile(i); }));
-            if (!P.Absolute && !P.Game) children.Add(Kit.Switch("Touchpad mode", P.Touchpad ? "Touch to move, tap to click, lift to rest" : "Off: the pen moves the cursor in the air", P.Touchpad, v => { host.ToggleTouchpad(); }));
+            if (!P.Absolute && !P.Game) children.Add(Kit.Switch("Touchpad mode", P.Touchpad ? P.TapClick ? "Touch to move, tap to click, lift to rest" : "Touch to move, lift to rest, pen buttons click" : "Off: the pen moves the cursor in the air", P.Touchpad, v => { host.ToggleTouchpad(); }));
             if (P.Absolute) children.Add(Kit.Slide("Tablet area", "Smaller means less hand movement", 5, 100, 1, "0'%'", P.Area, v => { P.Area = v; Changed(); }));
             else if (P.Game) children.Add(TurnSlider());
             else children.Add(Kit.Slide("Speed", null, 2, 200, 1, "0", P.Speed, v => { P.Speed = v; Changed(); }));
@@ -162,7 +177,7 @@ namespace Penchant.Ui
             children.Add(Kit.Link("\uE7C9", "Pointer", P.Game ? "Sensitivity, squeeze to shoot" : "Clicks, scrolling, tablet area", () => Go(Pointer)));
             children.Add(Kit.Link("\uE765", "Buttons", "What the pen and tablet buttons do", () => Go(Buttons)));
             children.Add(Kit.Link("\uEA3A", "Circle menu", string.Join(", ", S.Menu.Take(3).Select(m => m.Label)) + "...", () => Go(CircleMenu)));
-            children.Add(Kit.Link("\uE92E", "Keyboard and voice", "Type with the pen, read text aloud", () => Go(KeyboardPage)));
+            children.Add(Kit.Link("\uE92E", "Keyboard and voice", "Type or write with the pen, read aloud", () => Go(KeyboardPage)));
             children.Add(Kit.Link("\uE945", "Experiments", "Pen gestures, game mode, aim trainer", () => Go(Experiments)));
             children.Add(Kit.Link("\uE716", "Profiles", "Rename, copy, switch by app", () => Go(Profiles)));
             children.Add(Kit.Link("\uE7BA", "Hints and notices", null, () => Go(Hints)));
@@ -179,7 +194,9 @@ namespace Penchant.Ui
             System.Windows.Automation.AutomationProperties.SetName(pause, "Tablet on");
             pause.Click += delegate { host.Engine.TogglePause(); };
             var row = Kit.Row(title, detail, pause, "\uE70F");
-            var card = Kit.Card(row);
+            if (penView != null) penView.Stop();
+            penView = ok ? new PenView(host) : null;
+            var card = Kit.Card(row, penView);
             if (host.Tablet.State == TabletState.Unrecognised)
                 card.Child = Kit.Stack(row, Kit.Buttons(Kit.Button("Copy details", () => Copy(host.Tablet.Details)), Kit.Button("Ask for support", () => Open(Host.Website + "/issues/new?template=tablet.yml"))));
             return card;
@@ -195,6 +212,10 @@ namespace Penchant.Ui
             row.Children.Add(Kit.Text(text, 13));
             return Kit.Card(row);
         }
+
+        internal PenView Live { get { return penView; } }
+
+        internal void Pretend() { if (penView != null) penView.Pretend(); }
 
         UIElement TurnSlider() { return Kit.Slide("Full turn", "Pen travel to turn all the way round. Less is faster", 3, 60, 0.1, "0.0 cm", P.GameTurn, v => { P.GameTurn = v; Changed(); }); }
 
@@ -238,13 +259,14 @@ namespace Penchant.Ui
             if (gestures)
             {
                 list.Add(Kit.Note("They work in touchpad mode."));
-                if (fit.Hard > 0)
+                if (!P.TapClick) list.Add(Kit.Note("Tapping hard and holding to right-click are off, because only the pen buttons click. \"Tap to click\" under Pointer brings them back."));
+                if (P.TapClick && fit.Hard > 0)
                 {
                     list.Add(Kit.Switch("Tap hard to right-click", null, S.HardRight, v => { S.HardRight = v; Changed(); }));
                     list.Add(Kit.Switch("Press hard to grab", "Press harder while touching, lift to let go", S.HardGrab, v => { S.HardGrab = v; Changed(); }));
                     list.Add(Kit.Slide("Hard means", null, 10, 100, 1, "0'%'", fit.Hard, v => { fit.Hard = v; Changed(); }));
                 }
-                list.Add(Kit.Switch("Touch and hold to right-click", null, S.HoldRight, v => { S.HoldRight = v; Changed(); }));
+                if (P.TapClick) list.Add(Kit.Switch("Touch and hold to right-click", null, S.HoldRight, v => { S.HoldRight = v; Changed(); }));
                 list.Add(Kit.Switch("Zoom along the left edge", null, S.ZoomEdge, v => { S.ZoomEdge = v; Changed(); }));
                 list.Add(Kit.Switch("Scroll sideways along the top edge", null, S.SideEdge, v => { S.SideEdge = v; Changed(); }));
                 list.Add(Kit.Switch("Volume along the bottom edge", null, S.VolumeEdge, v => { S.VolumeEdge = v; Changed(); }));
@@ -284,7 +306,7 @@ namespace Penchant.Ui
             for (int i = 1; i <= System.Windows.Forms.Screen.AllScreens.Length; i++) screens.Add("Monitor " + i);
             bool touchpad = P.Touchpad && !P.Absolute;
             Page("Pointer",
-                Kit.Choice("Movement", P.Absolute ? "A spot on the tablet is a spot on the screen" : touchpad ? "Touch to move, tap to click" : "Moves while the pen hovers", new object[] { "Touchpad", "Hover", "Tablet" }, P.Absolute ? 2 : touchpad ? 0 : 1,
+                Kit.Choice("Movement", P.Absolute ? "A spot on the tablet is a spot on the screen" : touchpad ? "Touch to move, lift to stop" : "Moves while the pen hovers", new object[] { "Touchpad", "Hover", "Tablet" }, P.Absolute ? 2 : touchpad ? 0 : 1,
                     i => { host.Engine.ReleaseAll(); P.Absolute = i == 2; if (i < 2) P.Touchpad = i == 0; Changed(); Refresh(); }),
                 P.Absolute ? null : Kit.Slide("Speed", "Screen pixels for each millimetre", 2, 200, 1, "0", P.Speed, v => { P.Speed = v; Changed(); }),
                 P.Absolute ? null : Kit.Slide("Acceleration", "Fast strokes travel further", 0, 100, 1, "0", P.Acceleration, v => { P.Acceleration = v; Changed(); }),
@@ -293,10 +315,12 @@ namespace Penchant.Ui
                 P.Absolute ? Kit.Switch("Match the screen's shape", "A circle you draw stays a circle", P.KeepShape, v => { P.KeepShape = v; Changed(); }) : null,
                 Kit.Slide("Smoothing", "Removes shake. High values make the cursor trail behind", 0, 100, 1, "0", P.Smoothing, v => { P.Smoothing = v; Changed(); }),
                 Kit.Heading("Clicking"),
-                touchpad ? Kit.Note("Tap to click, tap twice to double-click. To drag, tap, touch again right away and slide, or hold pen button 1 while sliding.") : null,
-                touchpad ? Kit.Slide("Tap-and-drag time", "How soon to touch again to start a drag", 0.1, 0.5, 0.02, "0.00 s", P.TapDrag, v => { P.TapDrag = v; Changed(); }) : null,
+                touchpad ? Kit.Switch("Tap to click", "Off: only the pen buttons click, so moving around never does", P.TapClick, v => { host.Engine.ReleaseAll(); P.TapClick = v; Changed(); Refresh(); }) : null,
+                touchpad ? Kit.Switch("Scroll with pen button 2", "Hold it and slide to scroll. A short press still right-clicks", P.ButtonScroll, v => { host.Engine.ReleaseAll(); P.ButtonScroll = v; Changed(); }) : null,
+                touchpad ? Kit.Note(P.TapClick ? "Tap twice to double-click. To drag, tap, touch again right away and slide, or hold pen button 1 while sliding." : "Pen button 1 clicks, twice for a double-click. Hold it and slide to drag. You can lift the pen and carry on while you hold it.") : null,
+                touchpad && P.TapClick ? Kit.Slide("Tap-and-drag time", "How soon to touch again to start a drag", 0.1, 0.5, 0.02, "0.00 s", P.TapDrag, v => { P.TapDrag = v; Changed(); }) : null,
                 touchpad ? Kit.Switch("Keep dragging at the edge", "The cursor carries on when the tablet runs out", P.EdgeGlide, v => { P.EdgeGlide = v; Changed(); }) : null,
-                touchpad ? Kit.Slide("Tap forgiveness", "Raise it if taps get missed, lower it if short slides click", 40, 200, 5, "0'%'", P.TapForgive, v => { P.TapForgive = v; Changed(); }) : null,
+                touchpad && P.TapClick ? Kit.Slide("Tap forgiveness", "Raise it if taps get missed, lower it if short slides click", 40, 200, 5, "0'%'", P.TapForgive, v => { P.TapForgive = v; Changed(); }) : null,
                 touchpad ? null : Kit.Slide("Tap pressure", "How hard a tap has to be", 1, 60, 1, "0'%'", P.TipPressure, v => { P.TipPressure = v; Changed(); }),
                 touchpad ? null : Kit.Slide("Click steadiness", "How far the pen can slip before a click becomes a drag", 0, 3, 0.1, "0.0 mm", P.Steadiness, v => { P.Steadiness = v; Changed(); }),
                 Kit.Heading("Scrolling"),
@@ -434,12 +458,17 @@ namespace Penchant.Ui
             var voices = new[] { "Windows default" }.Concat(host.Voices).ToArray();
             Page("Keyboard and voice",
                 Kit.Heading("Keyboard"),
-                Kit.Note(twice == "" ? "Give a button \"On-screen keyboard\" to open it with the pen." : "Press " + twice + " twice quickly to open or close it."),
+                Kit.Switch("Write instead of the keyboard", twice == "" ? "The button for the keyboard starts write mode instead" : "Pressing " + twice + " twice starts writing. The keyboard stays closed", S.WriteKeyboard, v => { S.WriteKeyboard = v; Changed(); Refresh(); }),
+                S.WriteKeyboard ? null : Kit.Note(twice == "" ? "Give a button \"On-screen keyboard\" to open it with the pen." : "Press " + twice + " twice quickly to open or close it."),
                 Kit.Buttons(Kit.Button("Open keyboard", () => { host.ToggleKeyboard(); FadeAway(); })),
                 Kit.Switch("The tablet is the keyboard", "The whole tablet covers just the keys, and hovering aims. Off: the pen works as usual", S.KeyboardPen, v => { S.KeyboardPen = v; Changed(); }),
                 Kit.Switch("Suggest words", "From a fixed list. What you type isn't stored", S.Suggestions, v => { S.Suggestions = v; Changed(); }),
                 Kit.Switch("Show at the top of the screen", null, S.KeyboardTop, v => { S.KeyboardTop = v; Changed(); }),
                 Kit.Slide("Size", null, 70, 150, 5, "0'%'", S.KeyboardSize, v => { S.KeyboardSize = v; Changed(); }),
+                Kit.Heading("Handwriting"),
+                Kit.Switch("Type what I write", P.Touchpad && !P.TapClick ? "In a text box, write a word on the tablet and rest. Moving around isn't mistaken for it" : "Only in touchpad mode with \"Tap to click\" off", S.Handwriting, v => { S.Handwriting = v; Changed(); }),
+                Kit.Slide("Rest before typing", "How long the pen stays up before the word is typed", 0.4, 2, 0.1, "0.0 s", S.WritePause, v => { S.WritePause = v; Changed(); }),
+                Kit.Note("Joined-up writing works too. During a word, a pen button cancels it. After it's typed, press the button that clicks twice to delete it, and again for the word before. \"Write\" under Modes in the circle menu turns the whole tablet into paper, in any mode, until you turn it off or rest for 20 seconds. Windows reads the words on this PC. Nothing is sent or stored."),
                 Kit.Heading("Read aloud"),
                 Kit.Note("Select text anywhere, then choose \"Read selection aloud\" from a button, the circle menu or the keyboard. It uses the voices in Windows, on this PC."),
                 Kit.Choice("Voice", null, voices, Math.Max(0, Array.IndexOf(voices, S.Voice)), i => { S.Voice = i <= 0 ? "" : voices[i]; Changed(); }),
@@ -486,8 +515,11 @@ namespace Penchant.Ui
             Page("Hints and notices",
                 Kit.Heading("Near the cursor"),
                 Kit.Switch("Tablet edge", "A small arc on the side where the tablet is about to end. Mouse movement only", S.EdgeWarning, v => { S.EdgeWarning = v; Changed(); Refresh(); }),
-                S.EdgeWarning ? Kit.Slide("Distance from the edge", null, 2, 20, 1, "0 mm", S.EdgeMargin, v => { S.EdgeMargin = v; Changed(); }) : null,
+                Kit.Switch("Beep near the edge", "Faster the closer the pen gets", S.EdgeBeep, v => { S.EdgeBeep = v; Changed(); Refresh(); }),
+                S.EdgeBeep ? Kit.Slide("Volume", null, 5, 100, 5, "0'%'", S.BeepVolume, v => { S.BeepVolume = v; Changed(); }) : null,
+                S.EdgeWarning || S.EdgeBeep ? Kit.Slide("Distance from the edge", null, 2, 20, 1, "0 mm", S.EdgeMargin, v => { S.EdgeMargin = v; Changed(); }) : null,
                 S.EdgeWarning ? Kit.Slide("Size", null, 60, 200, 10, "0'%'", S.HintSize, v => { S.HintSize = v; Changed(); }) : null,
+                Kit.Buttons(Kit.Button("Learn where the edges are", () => { host.ShowEdgeTrainer(); FadeAway(); })),
                 Kit.Heading("Above the taskbar"),
                 Kit.Note("Silent, and gone after two seconds."),
                 Kit.Switch("Tablet connected or unplugged", null, S.ConnectionNotice, v => { S.ConnectionNotice = v; Changed(); }),
