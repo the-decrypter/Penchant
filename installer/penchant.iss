@@ -13,6 +13,8 @@ AppPublisher=Penchant contributors
 AppPublisherURL=https://github.com/the-decrypter/Penchant
 AppSupportURL=https://github.com/the-decrypter/Penchant/issues
 VersionInfoVersion={#Version}
+VersionInfoDescription=Penchant setup
+VersionInfoCopyright=Penchant contributors, GPL-3.0
 DefaultDirName={localappdata}\Programs\Penchant
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -30,8 +32,9 @@ UninstallDisplayName=Penchant
 CloseApplications=no
 OutputDir=..\build
 OutputBaseFilename=Penchant-Setup
-Compression=lzma2
-SolidCompression=yes
+; Plain compression, so antivirus software can look inside. The app is small anyway.
+Compression=zip
+SolidCompression=no
 
 [Messages]
 SetupWindowTitle=Penchant
@@ -67,7 +70,7 @@ procedure WaitUntilClosed;
 var
   I: Integer;
 begin
-  for I := 1 to 40 do
+  for I := 1 to 70 do
     if CheckForMutexes('Penchant.Running') then Sleep(150) else Break;
   Sleep(200);
 end;
@@ -80,8 +83,8 @@ begin
   if CheckForMutexes('Penchant.Running') then begin
     Exec(ExpandConstant('{app}\Penchant.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
     WaitUntilClosed;
-    // If it hangs, don't leave a half-finished update behind.
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Penchant.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    // Never force it: stop here with everything as it was.
+    if CheckForMutexes('Penchant.Running') then Result := 'Penchant is still running. Quit it from the icon next to the clock, then try again.';
   end;
 end;
 

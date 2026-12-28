@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Setup no longer force-closes a running copy, and no longer packs its contents in a way antivirus software can't look into. Some had mistaken 1.2.0 for something harmful
+- Updates show a small progress window instead of installing unseen
+- An update that an antivirus blocks is given up on cleanly, and Penchant says so
+
 ## 1.2.0
 
 Touchpad mode, reworked from recordings of a real pen:

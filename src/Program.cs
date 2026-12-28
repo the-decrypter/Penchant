@@ -9,6 +9,8 @@ using Penchant.Ui;
 
 [assembly: AssemblyTitle("Penchant")]
 [assembly: AssemblyProduct("Penchant")]
+[assembly: AssemblyCompany("Penchant contributors")]
+[assembly: AssemblyCopyright("Penchant contributors, GPL-3.0")]
 [assembly: AssemblyDescription("Makes a drawing tablet work like a good mouse")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 

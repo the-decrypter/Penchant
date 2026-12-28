@@ -50,7 +50,8 @@ namespace Penchant.Update
                     var response = ex.Response as HttpWebResponse;
                     Report(response != null && response.StatusCode == HttpStatusCode.NotFound ? "No releases yet." : "Couldn't reach GitHub. It will try again later.");
                 }
-                catch (IOException) { Report("Couldn't save the update."); }
+                catch (IOException) { Report("Couldn't save the update. Your antivirus may have stopped it."); }
+                catch (UnauthorizedAccessException) { Report("Couldn't save the update. Your antivirus may have stopped it."); }
                 finally { busy = 0; }
             });
         }
@@ -75,11 +76,27 @@ namespace Penchant.Update
             Report("Version " + latest.Version + " is ready to install.");
         }
 
-        /// <summary>Runs the installer quietly. It closes the app, replaces it and starts it again.</summary>
+        /// <summary>For tests.</summary>
+        internal void PretendReady(string path) { installer = path; Ready = new Release { Version = new Version(9, 0, 0), Sha256 = new string('0', 64) }; }
+
+        /// <summary>Runs the installer, which shows its progress and asks nothing. It closes the app, replaces it and starts it again.</summary>
         public void Install()
         {
-            if (Ready == null || !Matches(installer, Ready.Sha256)) return;
-            Process.Start(new ProcessStartInfo(installer, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1") { UseShellExecute = false });
+            if (Ready == null) return;
+            try
+            {
+                if (Matches(installer, Ready.Sha256))
+                {
+                    Process.Start(new ProcessStartInfo(installer, "/SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1") { UseShellExecute = true });
+                    Ready = null;       // once is enough
+                    return;
+                }
+            }
+            catch (IOException) { }                             // an antivirus is holding or has removed the file
+            catch (UnauthorizedAccessException) { }
+            catch (System.ComponentModel.Win32Exception) { }    // or Windows wouldn't start it
+            Ready = null;       // don't keep trying; tomorrow's check starts over
+            Report("The update was blocked, so nothing was changed. Your antivirus may have stopped it.");
         }
 
         /// <summary>Reads GitHub's answer. Null means there is nothing we would trust.</summary>

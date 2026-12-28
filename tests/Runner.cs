@@ -683,6 +683,13 @@ namespace Penchant.Tests
 
         static void Updates()
         {
+            var updater = new Updater(Path.Combine(Path.GetTempPath(), "Penchant test"));
+            string locked = Path.GetTempFileName();
+            updater.PretendReady(locked);
+            using (File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None)) updater.Install();
+            Check("an update the antivirus is holding is given up on, without a crash", updater.Ready == null && updater.Status.Contains("blocked"));
+            File.Delete(locked);
+
             string url = "https://github.com/" + Updater.Repository + "/releases/download/v9.1.0/Penchant-Setup.exe", digest = "sha256:" + new string('a', 64);
             var r = Updater.Parse(ReleaseJson("v9.1.0", url, digest));
             Check("a release is read", r != null && r.Version == new Version(9, 1, 0) && r.Url == url);
