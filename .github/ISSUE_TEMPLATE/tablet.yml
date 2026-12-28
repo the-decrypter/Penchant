@@ -1,0 +1,24 @@
+name: Tablet report
+description: Your tablet works, half works, or isn't recognised
+labels: [tablet]
+body:
+  - type: input
+    id: tablet
+    attributes: { label: Tablet, placeholder: "Brand and model, as on the box" }
+    validations: { required: true }
+  - type: dropdown
+    id: result
+    attributes:
+      label: How does it do?
+      options: [Everything works, Some things work, Not recognised]
+    validations: { required: true }
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: "From General > Check my tablet > Copy report. If it isn't recognised, use Copy details on the panel's first page."
+      render: text
+    validations: { required: true }
+  - type: textarea
+    id: notes
+    attributes: { label: Anything else }

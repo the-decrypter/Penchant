@@ -1,0 +1,17 @@
+name: Bug
+description: Something goes wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happens, and what did you expect? }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: How can I make it happen? }
+  - type: textarea
+    id: report
+    attributes:
+      label: Tablet report
+      description: "From General > Check my tablet > Copy report"
+      render: text

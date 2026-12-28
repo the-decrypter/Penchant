@@ -1,0 +1,72 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Penchant.Core;
+using Penchant.Ui;
+
+namespace Penchant.Tests
+{
+    /// <summary>Tests.exe --screens docs\images   draws every page to a PNG, for the README and for checking layouts.</summary>
+    static class Screens
+    {
+        public static void Save(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            Theme.Load(app.Resources);
+            var host = new Host("", true);
+
+            foreach (string page in new[] { "home", "pointer", "buttons", "button", "menu", "profiles", "hints", "general" })
+            {
+                var panel = new Panel(host);
+                panel.Show(page);
+                Draw((FrameworkElement)panel.Content, 380, 620, Path.Combine(folder, "panel-" + page + ".png"));
+            }
+            for (int i = 0; i < 9; i++)
+            {
+                var t = new Tutorial(host);
+                t.Show(i);
+                Draw((FrameworkElement)t.Content, 664, 481, Path.Combine(folder, "setup-" + i + ".png"));
+                t.Close();
+            }
+            var checkup = new Checkup(host);
+            Draw((FrameworkElement)checkup.Content, 744, 521, Path.Combine(folder, "check.png"));
+
+            var menu = new MenuOverlay { Left = -4000 };
+            menu.Present(400, 400, host.Engine.Settings.Menu, 100, 1);
+            Draw((FrameworkElement)menu.Content, 260, 260, Path.Combine(folder, "circle-menu.png"), false);
+            menu.Close();
+            var edge = new EdgeOverlay();
+            edge.Present(400, 400, Edges.Left | Edges.Top, 100);
+            Draw((FrameworkElement)edge.Content, 64, 64, Path.Combine(folder, "edge.png"), false);
+            edge.Close();
+        }
+
+        static void Draw(FrameworkElement content, double width, double height, string path, bool background = true)
+        {
+            Dispatcher.CurrentDispatcher.Invoke((Action)delegate { }, DispatcherPriority.ApplicationIdle);
+            var window = Window.GetWindow(content);
+            if (window != null) window.Content = null;
+            var holder = new System.Windows.Controls.Border { Child = content, Width = width, Height = height };
+            System.Windows.Documents.TextElement.SetFontFamily(holder, (FontFamily)Application.Current.Resources["Text"]);
+            System.Windows.Documents.TextElement.SetFontSize(holder, 14);
+            if (background) holder.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "Back");
+            holder.Resources = Application.Current.Resources.MergedDictionaries[0];
+            using (var source = new HwndSource(new HwndSourceParameters("draw", (int)width, (int)height) { WindowStyle = 0 }) { RootVisual = holder })
+            {
+                holder.Measure(new Size(width, height));
+                holder.Arrange(new Rect(0, 0, width, height));
+                Dispatcher.CurrentDispatcher.Invoke((Action)delegate { }, DispatcherPriority.ApplicationIdle);
+                var bitmap = new RenderTargetBitmap((int)(width * 2), (int)(height * 2), 192, 192, PixelFormats.Pbgra32);
+                bitmap.Render(holder);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(bitmap));
+                using (var file = File.Create(path)) png.Save(file);
+            }
+        }
+    }
+}
