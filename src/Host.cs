@@ -52,6 +52,8 @@ namespace Penchant
         Panel panel;
         Tutorial tutorial;
         Checkup checkup;
+        Board board;
+        Reader reader;
         double panelClosed = -1, lastReport = -10, nextUpdateCheck = 30;
         bool? announced;
         int profileBeforeApp = -1;
@@ -166,7 +168,7 @@ namespace Penchant
                 nextUpdateCheck = Now + 24 * 3600;
                 Updater.Check();
             }
-            if (s.AutoUpdate && Updater.Ready != null && Now - lastReport > 300 && panel == null && tutorial == null && checkup == null) InstallUpdate();
+            if (s.AutoUpdate && Updater.Ready != null && Now - lastReport > 300 && panel == null && tutorial == null && checkup == null && (board == null || !board.IsVisible) && (reader == null || !reader.IsVisible)) InstallUpdate();
         }
 
         void FollowApp(string app)
@@ -224,6 +226,13 @@ namespace Penchant
         void Handle(Command command)
         {
             if (command == Command.OpenPanel) { ShowPanel(); return; }
+            if (command == Command.Keyboard) { ToggleKeyboard(); return; }
+            if (command == Command.ReadAloud) { ReadAloud(); return; }
+            if (command == Command.TouchpadChanged)
+            {
+                Notice.Say("\uEFA5", Engine.Settings.Current.Touchpad ? "Touchpad mode on" : "Touchpad mode off. The pen moves the cursor in the air");
+                SaveSoon();
+            }
             if (command == Command.ProfileChanged) { profileBeforeApp = -1; AnnounceProfile(); SaveSoon(); }
             if (command == Command.PauseChanged) Notice.Say(Engine.Paused ? "\uE769" : "\uE768", Engine.Paused ? "Tablet paused" : "Tablet on");
             Refresh();
@@ -291,6 +300,11 @@ namespace Penchant
             }
         }
 
+        public void ToggleTouchpad()
+        {
+            Change(delegate { Engine.Settings.Current.Touchpad = !Engine.Settings.Current.Touchpad; });
+        }
+
         public void InstallUpdate() { Save(); Updater.Install(); }
 
         // ---- windows and icon ----
@@ -309,6 +323,7 @@ namespace Penchant
 
         public void ShowTutorial()
         {
+            HideKeyboard();
             if (tutorial == null) { tutorial = new Tutorial(this); tutorial.Show(); }
             tutorial.Activate();
         }
@@ -320,6 +335,72 @@ namespace Penchant
             Engine.Settings.LastSeenVersion = Updater.Current.ToString();
             Save();
             Refresh();
+        }
+
+        // ---- keyboard and voice ----
+
+        public void ToggleKeyboard()
+        {
+            if (board == null) board = new Board(this);
+            if (board.IsVisible) board.Dismiss(); else board.Open();
+        }
+
+        public void HideKeyboard() { if (board != null && board.IsVisible) board.Dismiss(); }
+
+        /// <summary>Windows' own voice typing, which writes into whatever has focus.</summary>
+        public void Dictate() { InputSender.Keys("Win+H", true); InputSender.Keys("Win+H", false); }
+
+        /// <summary>Copies the selection to find out what it is, then puts the clipboard back.</summary>
+        public void ReadAloud()
+        {
+            if (reader == null) reader = new Reader(this);
+            if (reader.IsVisible) { reader.Stop(); return; }
+            var before = SaveClipboard();
+            uint number = Native.GetClipboardSequenceNumber();
+            InputSender.Keys("Ctrl+C", true);
+            InputSender.Keys("Ctrl+C", false);
+            int tries = 0;
+            var wait = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+            wait.Tick += delegate
+            {
+                bool copied = Native.GetClipboardSequenceNumber() != number;
+                if (!copied && ++tries < 10) return;
+                wait.Stop();
+                string text = "";
+                try
+                {
+                    if (copied && Clipboard.ContainsText()) text = Clipboard.GetText();
+                    if (copied && before != null) Clipboard.SetDataObject(before, true);
+                }
+                catch (System.Runtime.InteropServices.ExternalException) { }    // another program has the clipboard open
+                if (text.Trim().Length > 0) reader.Read(text); else Notice.Say("\uE767", "Select some text first.", 3);
+            };
+            wait.Start();
+        }
+
+        string[] voices;
+        public string[] Voices { get { return voices ?? (voices = Reader.Voices()); } }
+
+        public bool IsReading { get { return reader != null && reader.IsVisible; } }
+
+        public void TryVoice()
+        {
+            if (reader == null) reader = new Reader(this);
+            reader.Read("Hello. This is how I sound when I read your text aloud.");
+        }
+
+        static DataObject SaveClipboard()
+        {
+            try
+            {
+                var kept = new DataObject();
+                if (Clipboard.ContainsText()) kept.SetText(Clipboard.GetText());
+                else if (Clipboard.ContainsImage()) kept.SetImage(Clipboard.GetImage());
+                else if (Clipboard.ContainsFileDropList()) kept.SetFileDropList(Clipboard.GetFileDropList());
+                else return null;
+                return kept;
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { return null; }
         }
 
         public void ShowCheckup()
@@ -346,6 +427,8 @@ namespace Penchant
             var m = new System.Windows.Controls.ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint, FontSize = 14 };
             Add(m, "Open Penchant", false, ShowPanel);
             Add(m, "Pause tablet", Engine.Paused, Engine.TogglePause);
+            if (!Engine.Settings.Current.Absolute) Add(m, "Touchpad mode", Engine.Settings.Current.Touchpad, ToggleTouchpad);
+            Add(m, "Keyboard", board != null && board.IsVisible, ToggleKeyboard);
             m.Items.Add(Line());
             for (int i = 0; i < Engine.Settings.Profiles.Count; i++) { int index = i; Add(m, Engine.Settings.Profiles[i].Name, i == Engine.Settings.Active, () => SelectProfile(index)); }
             m.Items.Add(Line());
@@ -429,6 +512,8 @@ namespace Penchant
         {
             if (quitting) return;
             quitting = true;
+            HideKeyboard();
+            if (reader != null) reader.Stop();
             watchTimer.Stop();
             connectionTimer.Stop();
             Engine.ReleaseAll();
@@ -473,7 +558,7 @@ namespace Penchant
             return new ScreenArea(b.X, b.Y, b.Width, b.Height);
         }
 
-        void IOutput.ShowMenu(int x, int y, int selected) { ui.BeginInvoke((Action)(() => menu.Present(x, y, Engine.Settings.Menu, Engine.Settings.MenuSize, selected))); }
+        void IOutput.ShowMenu(int x, int y, int selected) { var entries = Engine.MenuEntries; ui.BeginInvoke((Action)(() => menu.Present(x, y, entries, Engine.Settings.MenuSize, selected))); }
         void IOutput.HideMenu() { ui.BeginInvoke((Action)(() => menu.Hide())); }
         void IOutput.ShowEdges(int x, int y, Edges edges) { ui.BeginInvoke((Action)(() => edge.Present(x, y, edges, Engine.Settings.HintSize))); }
     }

@@ -154,12 +154,14 @@ namespace Penchant.Ui
             var children = new List<UIElement> { TabletCard() };
             foreach (var issue in host.Issues()) children.Add(IssueCard(issue));
             children.Add(Kit.Choice("Profile", null, S.Profiles.Select(p => (object)p.Name).ToArray(), S.Active, i => { if (i >= 0) host.SelectProfile(i); }));
+            if (!P.Absolute) children.Add(Kit.Switch("Touchpad mode", P.Touchpad ? "Touch to move, tap to click, lift to rest" : "Off: the pen moves the cursor in the air", P.Touchpad, v => { host.ToggleTouchpad(); }));
             if (P.Absolute) children.Add(Kit.Slide("Tablet area", "Smaller means less hand movement", 5, 100, 1, "0'%'", P.Area, v => { P.Area = v; Changed(); }));
             else children.Add(Kit.Slide("Speed", null, 2, 200, 1, "0", P.Speed, v => { P.Speed = v; Changed(); }));
             children.Add(Kit.Slide("Smoothing", null, 0, 100, 1, "0", P.Smoothing, v => { P.Smoothing = v; Changed(); }));
             children.Add(Kit.Link("\uE7C9", "Pointer", "Clicks, scrolling, tablet area", () => Go(Pointer)));
             children.Add(Kit.Link("\uE765", "Buttons", "What the pen and tablet buttons do", () => Go(Buttons)));
             children.Add(Kit.Link("\uEA3A", "Circle menu", string.Join(", ", S.Menu.Take(3).Select(m => m.Label)) + "...", () => Go(CircleMenu)));
+            children.Add(Kit.Link("\uE92E", "Keyboard and voice", "Type with the pen, read text aloud", () => Go(KeyboardPage)));
             children.Add(Kit.Link("\uE716", "Profiles", "Rename, copy, switch by app", () => Go(Profiles)));
             children.Add(Kit.Link("\uE7BA", "Hints and notices", null, () => Go(Hints)));
             children.Add(Kit.Link("\uE713", "General", "Start-up, updates, backup", () => Go(General)));
@@ -196,8 +198,10 @@ namespace Penchant.Ui
         {
             var screens = new List<object> { "All", "Main" };
             for (int i = 1; i <= System.Windows.Forms.Screen.AllScreens.Length; i++) screens.Add("Monitor " + i);
+            bool touchpad = P.Touchpad && !P.Absolute;
             Page("Pointer",
-                Kit.Choice("Movement", P.Absolute ? "A spot on the tablet is a spot on the screen" : "Lift and move, like a mouse", new object[] { "Like a mouse", "Tablet" }, P.Absolute ? 1 : 0, i => { P.Absolute = i == 1; Changed(); Refresh(); }),
+                Kit.Choice("Movement", P.Absolute ? "A spot on the tablet is a spot on the screen" : touchpad ? "Touch to move, tap to click" : "Moves while the pen hovers", new object[] { "Touchpad", "Hover", "Tablet" }, P.Absolute ? 2 : touchpad ? 0 : 1,
+                    i => { host.Engine.ReleaseAll(); P.Absolute = i == 2; if (i < 2) P.Touchpad = i == 0; Changed(); Refresh(); }),
                 P.Absolute ? null : Kit.Slide("Speed", "Screen pixels for each millimetre", 2, 200, 1, "0", P.Speed, v => { P.Speed = v; Changed(); }),
                 P.Absolute ? null : Kit.Slide("Acceleration", "Fast strokes travel further", 0, 100, 1, "0", P.Acceleration, v => { P.Acceleration = v; Changed(); }),
                 P.Absolute ? Kit.Slide("Tablet area", "How much of the tablet covers the screen", 5, 100, 1, "0'%'", P.Area, v => { P.Area = v; Changed(); }) : null,
@@ -205,9 +209,13 @@ namespace Penchant.Ui
                 P.Absolute ? Kit.Switch("Match the screen's shape", "A circle you draw stays a circle", P.KeepShape, v => { P.KeepShape = v; Changed(); }) : null,
                 Kit.Slide("Smoothing", "Removes shake. High values make the cursor trail behind", 0, 100, 1, "0", P.Smoothing, v => { P.Smoothing = v; Changed(); }),
                 Kit.Heading("Clicking"),
-                Kit.Slide("Tap pressure", "How hard a tap has to be", 1, 60, 1, "0'%'", P.TipPressure, v => { P.TipPressure = v; Changed(); }),
+                touchpad ? Kit.Note("Tap to click, tap twice to double-click. To drag, tap, touch again right away and slide, or hold pen button 1 while sliding.") : null,
+                touchpad ? Kit.Slide("Tap-and-drag time", "How soon to touch again to start a drag", 0.1, 0.5, 0.02, "0.00 s", P.TapDrag, v => { P.TapDrag = v; Changed(); }) : null,
+                touchpad ? Kit.Switch("Keep dragging at the edge", "The cursor carries on when the tablet runs out", P.EdgeGlide, v => { P.EdgeGlide = v; Changed(); }) : null,
+                touchpad ? null : Kit.Slide("Tap pressure", "How hard a tap has to be", 1, 60, 1, "0'%'", P.TipPressure, v => { P.TipPressure = v; Changed(); }),
                 Kit.Slide("Click steadiness", "How far the pen can slip before a click becomes a drag", 0, 3, 0.1, "0.0 mm", P.Steadiness, v => { P.Steadiness = v; Changed(); }),
                 Kit.Heading("Scrolling"),
+                touchpad ? Kit.Switch("Scroll along the right edge", "Touch the edge and slide up or down", P.EdgeScroll, v => { P.EdgeScroll = v; Changed(); }) : null,
                 Kit.Slide("Scroll speed", null, 5, 150, 1, "0", P.ScrollSpeed, v => { P.ScrollSpeed = v; Changed(); }),
                 Kit.Switch("Reverse scrolling", "The page follows the pen, like on a phone", P.InvertScroll, v => { P.InvertScroll = v; Changed(); }),
                 Kit.Heading("Tablet"),
@@ -232,10 +240,11 @@ namespace Penchant.Ui
             foreach (int input in AvailableInputs())
             {
                 int i = input;
-                var row = Kit.Link(null, Inputs.Name(i), Summary(P.Get(i, false)), () => Go(() => EditButton(i)));
+                var row = Kit.Link(null, Inputs.Name(i), Summary(P.Get(i, false)) + (P.Double.ContainsKey(Inputs.Key(i)) ? ".  Twice: " + Summary(P.Double[Inputs.Key(i)]) : ""), () => Go(() => EditButton(i)));
                 buttonRows[i] = row;
                 children.Add(row);
             }
+            children.Add(Kit.Slide("Double-press time", "How quickly the second press has to follow", 0.2, 0.8, 0.05, "0.00 s", S.DoublePress, v => { S.DoublePress = v; Changed(); }));
             Page("Buttons", children.ToArray());
         }
 
@@ -252,8 +261,11 @@ namespace Penchant.Ui
         {
             string key = Inputs.Key(input);
             var layerNames = new object[] { "Same as normal" }.Concat(Actions.All).ToArray();
+            var twiceNames = new object[] { "Nothing special" }.Concat(Actions.All.Skip(1)).ToArray();
+            bool wheel = input >= Inputs.WheelUp, tip = input == Inputs.Tip;
             Page(Inputs.Name(input),
                 ActionCard("Does this", Actions.All, P.Normal, key),
+                wheel || tip ? null : ActionCard("Pressed twice quickly", twiceNames, P.Double, key),
                 ActionCard("With Tablet Control held", layerNames, P.Layer, key),
                 Kit.Note("\"Tablet Control\" is a Ctrl key just for the tablet: hold the button that has it, and every other button does its second job."));
         }
@@ -266,7 +278,7 @@ namespace Penchant.Ui
             var combo = Kit.Combo(choices, selected, i =>
             {
                 host.Engine.ReleaseAll();
-                if ((string)choices[i] == "Same as normal") bindings.Remove(key);
+                if (i == 0 && !Actions.All.Contains((string)choices[0])) bindings.Remove(key);
                 else bindings[key] = new Binding((string)choices[i]);
                 Changed();
                 Refresh();
@@ -287,7 +299,7 @@ namespace Penchant.Ui
         void CircleMenu()
         {
             var children = new List<UIElement> {
-                Kit.Note("Hold the button that has \"Circle menu\", move the pen toward a choice and let go. Or click it, move, and tap."),
+                Kit.Note("Hold the button that has \"Circle menu\", move the pen toward a choice and let go. Or click it, move, and tap. \"Modes\" opens a second ring with your profiles and touchpad mode."),
                 Kit.Slide("Size", null, 70, 160, 5, "0'%'", S.MenuSize, v => { S.MenuSize = v; Changed(); }),
                 Kit.Choice("Choices", null, new object[] { 4, 6, 8, 10 }, Array.IndexOf(new[] { 4, 6, 8, 10 }, S.Menu.Count), i => { ResizeMenu(4 + i * 2); Refresh(); }) };
             for (int i = 0; i < S.Menu.Count; i++)
@@ -297,7 +309,15 @@ namespace Penchant.Ui
                 name.TextChanged += delegate { entry.Label = name.Text; Changed(); };
                 var where = Kit.Text(Direction(i, S.Menu.Count), 12, "FgDim");
                 where.Margin = new Thickness(0, 0, 0, 4);
-                children.Add(Kit.Card(where, name, Kit.Shortcut(entry.Keys, v => { entry.Keys = v; Changed(); })));
+                var does = Kit.Combo(Actions.ForMenu, Array.IndexOf(Actions.ForMenu, entry.Action), a =>
+                {
+                    if (entry.Label == "" || entry.Label == "Empty" || Actions.ForMenu.Contains(entry.Label)) entry.Label = Actions.ForMenu[a];
+                    entry.Action = Actions.ForMenu[a];
+                    Changed();
+                    Refresh();
+                });
+                does.Margin = new Thickness(0, 6, 0, 0);
+                children.Add(Kit.Card(where, name, does, entry.Action == Actions.Shortcut ? Kit.Shortcut(entry.Keys, v => { entry.Keys = v; Changed(); }) : null));
             }
             Page("Circle menu", children.ToArray());
         }
@@ -312,7 +332,7 @@ namespace Penchant.Ui
         {
             lock (host.Engine.Sync)
             {
-                var spare = Settings.DefaultMenu().Where(d => S.Menu.All(m => m.Keys != d.Keys)).ToList();
+                var spare = Settings.DefaultMenu().Where(d => S.Menu.All(m => m.Keys != d.Keys || m.Action != d.Action)).ToList();
                 while (S.Menu.Count > count) S.Menu.RemoveAt(S.Menu.Count - 1);
                 while (S.Menu.Count < count)
                 {
@@ -321,6 +341,27 @@ namespace Penchant.Ui
                 }
             }
             Changed();
+        }
+
+        void KeyboardPage()
+        {
+            string twice = string.Join(" or ", P.Double.Where(d => d.Value.Action == Actions.Keyboard).Select(d => Inputs.Name(Enumerable.Range(0, Inputs.Count).First(i => Inputs.Key(i) == d.Key)).ToLowerInvariant()));
+            var voices = new[] { "Windows default" }.Concat(host.Voices).ToArray();
+            Page("Keyboard and voice",
+                Kit.Heading("Keyboard"),
+                Kit.Note(twice == "" ? "Give a button \"On-screen keyboard\" to open it with the pen." : "Press " + twice + " twice quickly to open or close it."),
+                Kit.Buttons(Kit.Button("Open keyboard", () => { host.ToggleKeyboard(); FadeAway(); })),
+                Kit.Switch("The tablet is the keyboard", "While it's open, the whole tablet covers the keys. Hover to aim, tap to type", S.KeyboardPen, v => { S.KeyboardPen = v; Changed(); }),
+                Kit.Switch("Suggest words", "From a fixed list. What you type isn't stored", S.Suggestions, v => { S.Suggestions = v; Changed(); }),
+                Kit.Switch("Show at the top of the screen", null, S.KeyboardTop, v => { S.KeyboardTop = v; Changed(); }),
+                Kit.Slide("Size", null, 70, 150, 5, "0'%'", S.KeyboardSize, v => { S.KeyboardSize = v; Changed(); }),
+                Kit.Heading("Read aloud"),
+                Kit.Note("Select text anywhere, then choose \"Read selection aloud\" from a button, the circle menu or the keyboard. It uses the voices in Windows, on this PC."),
+                Kit.Choice("Voice", null, voices, Math.Max(0, Array.IndexOf(voices, S.Voice)), i => { S.Voice = i <= 0 ? "" : voices[i]; Changed(); }),
+                Kit.Slide("Speaking speed", null, -5, 5, 1, "+0;-0;0", S.VoiceSpeed, v => { S.VoiceSpeed = v; Changed(); }),
+                Kit.Buttons(Kit.Button("Hear it", () => host.TryVoice())),
+                Kit.Heading("Voice typing"),
+                Kit.Note("The microphone on the keyboard starts the voice typing built into Windows. It types what you say, and Microsoft may process your speech online."));
         }
 
         void Profiles()
@@ -426,7 +467,7 @@ namespace Penchant.Ui
         /// <summary>For screenshots and tests.</summary>
         internal void Show(string page)
         {
-            var pages = new Dictionary<string, Action> { { "home", Home }, { "pointer", Pointer }, { "buttons", Buttons }, { "button", () => EditButton(Inputs.Button1 + 1) }, { "menu", CircleMenu }, { "profiles", Profiles }, { "hints", Hints }, { "general", General } };
+            var pages = new Dictionary<string, Action> { { "home", Home }, { "pointer", Pointer }, { "buttons", Buttons }, { "button", () => EditButton(Inputs.Button1 + 1) }, { "menu", CircleMenu }, { "keyboard", KeyboardPage }, { "profiles", Profiles }, { "hints", Hints }, { "general", General } };
             trail.Clear();
             current = null;
             if (page != "home") trail.Push(Home);

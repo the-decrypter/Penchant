@@ -20,21 +20,29 @@ namespace Penchant.Tests
             Theme.Load(app.Resources);
             var host = new Host("", true);
 
-            foreach (string page in new[] { "home", "pointer", "buttons", "button", "menu", "profiles", "hints", "general" })
+            foreach (string page in new[] { "home", "pointer", "buttons", "button", "menu", "keyboard", "profiles", "hints", "general" })
             {
                 var panel = new Panel(host);
                 panel.Show(page);
                 Draw((FrameworkElement)panel.Content, 380, 620, Path.Combine(folder, "panel-" + page + ".png"));
             }
-            for (int i = 0; i < 9; i++)
+            for (int i = 0; i < 13; i++)
             {
                 var t = new Tutorial(host);
+                t.Pretend();
                 t.Show(i);
-                Draw((FrameworkElement)t.Content, 664, 481, Path.Combine(folder, "setup-" + i + ".png"));
+                Draw((FrameworkElement)t.Content, 684, 521, Path.Combine(folder, "setup-" + i + ".png"));
                 t.Close();
             }
             var checkup = new Checkup(host);
             Draw((FrameworkElement)checkup.Content, 744, 521, Path.Combine(folder, "check.png"));
+
+            var board = new Board(host);
+            board.Pretend("hel");
+            Draw((FrameworkElement)board.Content, 687, 298, Path.Combine(folder, "keyboard.png"), false);
+            var reader = new Reader(host);
+            reader.Pretend("Small tablets are lovely to hold. Penchant reads whatever you select, and follows along word by word.", "follows");
+            Draw((FrameworkElement)reader.Content, 492, 130, Path.Combine(folder, "reader.png"), false);
 
             var menu = new MenuOverlay { Left = -4000 };
             menu.Present(400, 400, host.Engine.Settings.Menu, 100, 1);

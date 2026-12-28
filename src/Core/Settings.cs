@@ -23,11 +23,18 @@ namespace Penchant.Core
             HoldCtrl = "Hold Ctrl", HoldShift = "Hold Shift", HoldAlt = "Hold Alt",
             Menu = "Circle menu", Layer = "Tablet Control", Precision = "Precision (hold)",
             SwitchMode = "Switch mouse / tablet mode", NextProfile = "Next profile", Pause = "Pause / resume",
-            OpenPanel = "Open settings", OpenFile = "Open program or file";
+            OpenPanel = "Open settings", OpenFile = "Open program or file",
+            Keyboard = "On-screen keyboard", Dictate = "Voice typing", ReadAloud = "Read selection aloud", Touchpad = "Touchpad mode on / off", Modes = "Modes";
+
+        /// <summary>Only used inside the Modes ring. Value is the profile's number.</summary>
+        internal const string UseProfile = "Use profile";
 
         public static readonly string[] All = {
             None, LeftClick, RightClick, MiddleClick, DoubleClick, Back, Forward, Scroll, ScrollUp, ScrollDown, Shortcut,
-            HoldCtrl, HoldShift, HoldAlt, Menu, Layer, Precision, SwitchMode, NextProfile, Pause, OpenPanel, OpenFile };
+            HoldCtrl, HoldShift, HoldAlt, Menu, Modes, Keyboard, Dictate, ReadAloud, Layer, Precision, Touchpad, SwitchMode, NextProfile, Pause, OpenPanel, OpenFile };
+
+        /// <summary>What a circle menu choice can do.</summary>
+        public static readonly string[] ForMenu = { Shortcut, Modes, Keyboard, Dictate, ReadAloud, Touchpad, DoubleClick, RightClick, MiddleClick, NextProfile, Pause, OpenPanel };
     }
 
     /// <summary>Everything on a pen or tablet that can be pressed, turned or tapped.</summary>
@@ -62,6 +69,10 @@ namespace Penchant.Core
     {
         public string Name = "Profile";
         public bool Absolute = false;       // false: moves like a mouse. true: a spot on the tablet is a spot on the screen.
+        public bool Touchpad = true;        // when not Absolute: only track while the pen touches, tap to click
+        public double TapDrag = 0.22;       // touchpad: seconds after a tap in which touching again starts a drag
+        public bool EdgeScroll = true;      // touchpad: slide along the right edge to scroll
+        public bool EdgeGlide = true;       // touchpad: keep dragging when the tablet runs out
         public double Speed = 20;           // screen pixels per mm
         public double Acceleration = 35;    // 0..100
         public double Smoothing = 30;       // 0..100
@@ -76,6 +87,7 @@ namespace Penchant.Core
         public List<string> Apps = new List<string>();  // switch to this profile while one of these is in front
         public Dictionary<string, Binding> Normal = new Dictionary<string, Binding>();
         public Dictionary<string, Binding> Layer = new Dictionary<string, Binding>();   // while Tablet Control is held; missing means same as normal
+        public Dictionary<string, Binding> Double = new Dictionary<string, Binding>();  // pressed twice quickly; missing means nothing special
 
         public Binding Get(int input, bool layer)
         {
@@ -96,8 +108,10 @@ namespace Penchant.Core
     public class MenuEntry
     {
         public string Label = "";
+        public string Action = Actions.Shortcut;
         public string Keys = "";
         public MenuEntry() { }
+        public MenuEntry(string label, Binding does) { Label = label; Action = does.Action; Keys = does.Value; }
         public MenuEntry(string label, string keys) { Label = label; Keys = keys; }
     }
 
@@ -109,7 +123,7 @@ namespace Penchant.Core
 
     public class Settings
     {
-        public const int CurrentVersion = 10;
+        public const int CurrentVersion = 11;
         public int Version = 0;
         public int Active = 0;
         public List<Profile> Profiles = new List<Profile>();
@@ -118,6 +132,14 @@ namespace Penchant.Core
         // Circle menu, clockwise from the top.
         public List<MenuEntry> Menu = new List<MenuEntry>();
         public double MenuSize = 100;       // percent
+
+        public double DoublePress = 0.35;   // seconds between two presses of a button
+        public double KeyboardSize = 100;   // percent
+        public bool KeyboardTop = false;
+        public bool KeyboardPen = true;     // while the keyboard is open, the tablet is the keyboard
+        public bool Suggestions = true;
+        public string Voice = "";           // empty: Windows' own choice
+        public double VoiceSpeed = 0;       // -5..5
 
         public bool EdgeWarning = true;
         public double EdgeMargin = 6;       // mm
@@ -135,7 +157,7 @@ namespace Penchant.Core
         {
             return new List<MenuEntry> {
                 new MenuEntry("Copy", "Ctrl+C"), new MenuEntry("Paste", "Ctrl+V"), new MenuEntry("Redo", "Ctrl+Y"), new MenuEntry("Cut", "Ctrl+X"),
-                new MenuEntry("Select all", "Ctrl+A"), new MenuEntry("Screenshot", "Win+Shift+S"), new MenuEntry("Undo", "Ctrl+Z"), new MenuEntry("Enter", "Enter") };
+                new MenuEntry("Select all", "Ctrl+A"), new MenuEntry("Screenshot", "Win+Shift+S"), new MenuEntry("Undo", "Ctrl+Z"), new MenuEntry("Modes", new Binding(Actions.Modes)) };
         }
 
         public static Settings Default()
@@ -149,6 +171,7 @@ namespace Penchant.Core
 
         static Profile Buttons(Profile p)
         {
+            AddDoubles(p);
             return p.With("tip", new Binding(Actions.LeftClick), null)
                 .With("eraser", new Binding(Actions.LeftClick), null)
                 .With("pen1", new Binding(Actions.LeftClick), new Binding(Actions.Back))
@@ -162,6 +185,12 @@ namespace Penchant.Core
                 .With("button6", new Binding(Actions.NextProfile), null)
                 .With("wheelup", new Binding(Actions.ScrollDown), null)
                 .With("wheeldown", new Binding(Actions.ScrollUp), null);
+        }
+
+        static void AddDoubles(Profile p)
+        {
+            p.Double["pen1"] = new Binding(Actions.Keyboard);
+            p.Double["pen2"] = new Binding(Actions.Keyboard);
         }
 
         static Profile Mouse() { return Buttons(new Profile { Name = "Everyday mouse" }); }
@@ -188,6 +217,9 @@ namespace Penchant.Core
             {
                 if (p.Normal == null) p.Normal = new Dictionary<string, Binding>();
                 if (p.Layer == null) p.Layer = new Dictionary<string, Binding>();
+                if (p.Double == null) p.Double = new Dictionary<string, Binding>();
+                if (Version < 11 && p.Double.Count == 0 && p.Get(Inputs.Pen1, false).Action != Actions.None) AddDoubles(p);
+                p.TapDrag = Clamp(p.TapDrag, 0.1, 0.5);
                 if (p.Apps == null) p.Apps = new List<string>();
                 if (string.IsNullOrEmpty(p.Name)) p.Name = "Profile";
                 p.Rotation = ((p.Rotation / 90 % 4) + 4) % 4 * 90;
@@ -196,11 +228,20 @@ namespace Penchant.Core
                 p.Smoothing = Clamp(p.Smoothing, 0, 100);
             }
             if (Menu == null || Menu.Count < 2) Menu = DefaultMenu();
+            DoublePress = Clamp(DoublePress, 0.2, 0.8);
+            KeyboardSize = Clamp(KeyboardSize, 70, 150);
+            if (Version < 11 && !Menu.Exists(m => m.Action == Actions.Modes))
+            {
+                // 1.1 added Modes. It takes Enter's place, which the new keyboard has anyway, or an extra slice.
+                var modes = new MenuEntry("Modes", new Binding(Actions.Modes));
+                int enter = Menu.FindIndex(m => m.Keys == "Enter");
+                if (enter >= 0) Menu[enter] = modes; else if (Menu.Count < 10) Menu.Add(modes);
+            }
             if (Surfaces == null) Surfaces = new Dictionary<string, Surface>();
             Active = Math.Max(0, Math.Min(Active, Profiles.Count - 1));
             Version = CurrentVersion;
         }
 
-        static double Clamp(double v, double min, double max) { return double.IsNaN(v) ? min : Math.Max(min, Math.Min(max, v)); }
+        public static double Clamp(double v, double min, double max) { return double.IsNaN(v) ? min : Math.Max(min, Math.Min(max, v)); }
     }
 }

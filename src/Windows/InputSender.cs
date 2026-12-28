@@ -44,6 +44,19 @@ namespace Penchant.Windows
             }
         }
 
+        /// <summary>Types text as it is, whatever keyboard layout is active.</summary>
+        public static void Text(string text)
+        {
+            foreach (char c in text)
+                foreach (uint up in new uint[] { 0, 2 })
+                {
+                    var i = new Input { Type = 1 };
+                    i.Data.Keyboard.Scan = c;
+                    i.Data.Keyboard.Flags = 4 | up;
+                    Send(i);
+                }
+        }
+
         static readonly Dictionary<string, ushort> Names = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase) {
             { "Ctrl", 0x11 }, { "Control", 0x11 }, { "Shift", 0x10 }, { "Alt", 0x12 }, { "Win", 0x5B }, { "Esc", 0x1B }, { "Enter", 0x0D },
             { "Del", 0x2E }, { "Backspace", 0x08 }, { "Plus", 0xBB }, { "Minus", 0xBD },

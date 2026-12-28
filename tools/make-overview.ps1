@@ -12,7 +12,7 @@ function Add-Picture($name, $x, $y, $width) {
     $picture.Dispose()
 }
 Add-Picture 'panel-home' 80 80 600
-Add-Picture 'setup-5' 760 80 860
-Add-Picture 'circle-menu' 1420 580 500
-Add-Picture 'panel-buttons' 760 740 560
+Add-Picture 'keyboard' 760 80 1160
+Add-Picture 'setup-11' 760 640 760
+Add-Picture 'circle-menu' 1540 660 400
 $bitmap.Save("$PSScriptRoot\..\docs\images\overview.png")

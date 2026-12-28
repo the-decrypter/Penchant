@@ -12,11 +12,14 @@ using Penchant.Windows;
 
 namespace Penchant.Ui
 {
-    /// <summary>A see-through window that floats above everything and never gets in the way of clicks or typing.</summary>
+    /// <summary>A window that floats above everything and never takes focus. Unless it is clickable, clicks go straight through.</summary>
     class Overlay : Window
     {
-        public Overlay()
+        readonly bool clickable;
+
+        public Overlay(bool clickable = false)
         {
+            this.clickable = clickable;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -24,7 +27,7 @@ namespace Penchant.Ui
             ShowActivated = false;
             Topmost = true;
             Focusable = false;
-            IsHitTestVisible = false;
+            IsHitTestVisible = clickable;
             ResizeMode = ResizeMode.NoResize;
             SetResourceReference(FontFamilyProperty, "Text");
         }
@@ -32,7 +35,16 @@ namespace Penchant.Ui
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
-            Native.MakeOverlay(new WindowInteropHelper(this).Handle);
+            var handle = new WindowInteropHelper(this).Handle;
+            Native.MakeOverlay(handle, clickable);
+            if (clickable) HwndSource.FromHwnd(handle).AddHook(StayInactive);
+        }
+
+        static IntPtr StayInactive(IntPtr h, int message, IntPtr w, IntPtr l, ref bool handled)
+        {
+            if (message != 0x0021) return IntPtr.Zero;      // WM_MOUSEACTIVATE
+            handled = true;
+            return new IntPtr(3);                           // MA_NOACTIVATE
         }
 
         /// <summary>Centres the window on a screen pixel, keeping it on that monitor.</summary>

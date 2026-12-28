@@ -10,6 +10,23 @@ using Penchant.Tablets;
 
 namespace Penchant.Ui
 {
+    /// <summary>The settings the tutorial can work out, so whole sets can be compared and swapped.</summary>
+    class Feel
+    {
+        public double Speed, Acceleration, Smoothing, TipPressure, Steadiness, TapDrag, DoublePress;
+
+        public static Feel Of(Profile p, Settings s)
+        {
+            return new Feel { Speed = p.Speed, Acceleration = p.Acceleration, Smoothing = p.Smoothing, TipPressure = p.TipPressure, Steadiness = p.Steadiness, TapDrag = p.TapDrag, DoublePress = s.DoublePress };
+        }
+
+        public void Use(Profile p, Settings s)
+        {
+            p.Speed = Speed; p.Acceleration = Acceleration; p.Smoothing = Smoothing; p.TipPressure = TipPressure; p.Steadiness = Steadiness; p.TapDrag = TapDrag;
+            s.DoublePress = DoublePress;
+        }
+    }
+
     /// <summary>Teaches the basics by having you do them, and measures your hand along the way.</summary>
     class Tutorial : GuideWindow
     {
@@ -24,7 +41,7 @@ namespace Penchant.Ui
             public bool Taps;       // tapping is part of the step, so it shouldn't also press what's under the cursor
         }
 
-        const int Sweeps = 3, Taps = 5;
+        const int Sweeps = 3, Taps = 5, DoubleTaps = 3;
 
         List<Step> steps;
         readonly TextBlock title = Kit.Text("", 24, "Fg", true), text = Kit.Text("", 14, "FgDim"), feedback = Kit.Text("", 14, "Good");
@@ -41,16 +58,34 @@ namespace Penchant.Ui
         readonly HashSet<int> pressed = new HashSet<int>();
         double travel, shake = double.NaN, sweepFrom, sweepTo, contactPeak, contactDrift;
         double maxX, maxY;
-        bool sweeping, touching, menuTried, useAdvice = true, startWithWindows = true;
+        bool sweeping, touching, menuTried, finished, startWithWindows = true;
+        readonly List<double> gaps = new List<double>(), pressGaps = new List<double>();
+        bool skipLift;
+        double liftedAt = -10, buttonAt = -10;
+        int lastButton = -1;
+        readonly bool touchBefore;
+        readonly Feel before, basic;
+        Feel chosen;
+        bool wantsBest;     // the recommended set is worked out again each time, so remember the choice rather than the set
+        readonly int activeBefore;
+        TextBox practice;
         Sample last, contact;
         TabletState shownState;
 
         TabletModel Model { get { return Host.Tablet.Model ?? TabletModel.Unknown; } }
+        bool Touch { get { return S.Current.Touchpad; } }
         Settings S { get { return Host.Engine.Settings; } }
 
-        public Tutorial(Host host) : base(host, "Penchant setup", 680, 520)
+        public Tutorial(Host host) : base(host, "Penchant setup", 700, 560)
         {
-            if (host.HadSettings) { startWithWindows = host.StartWithWindows; useAdvice = false; }
+            if (host.HadSettings) startWithWindows = host.StartWithWindows;
+            // Measure in the profile for everyday use, not in one for a game.
+            activeBefore = S.Active;
+            int everyday = S.Current.Absolute ? S.Profiles.FindIndex(p => !p.Absolute) : S.Active;
+            if (everyday >= 0) S.Active = everyday;
+            touchBefore = S.Current.Touchpad;
+            before = Feel.Of(S.Current, S);
+            basic = Feel.Of(new Profile(), new Settings());
             next = Kit.Button("Next", Next, true);
             back = Kit.Button("Back", () => Show(index - 1));
             skip = Kit.Button("Skip setup", Close);
@@ -79,7 +114,13 @@ namespace Penchant.Ui
             Content = root;
 
             steps = Build();
-            Closed += delegate { host.TutorialClosed(); };
+            Closed += delegate
+            {
+                host.HideKeyboard();
+                if (!finished) { before.Use(S.Current, S); S.Current.Touchpad = touchBefore; }
+                if (S.Active == everyday && !finished) S.Active = activeBefore;
+                host.TutorialClosed();
+            };
             Show(0);
         }
 
@@ -96,20 +137,27 @@ namespace Penchant.Ui
             });
             list.Add(new Step
             {
-                Title = "Hover to move", Text = "Hold the pen about a finger's width above the tablet and move it around. The cursor follows without the pen touching anything.",
+                Title = "How should it move?", Text = "You can switch any time, from the taskbar icon or under Modes in the circle menu.",
+                Show = ChooseMovement, Done = () => true
+            });
+            list.Add(new Step
+            {
+                Title = Touch ? "Touch to move" : "Hover to move",
+                Text = Touch ? "Rest the pen on the tablet and slide it around, like a finger on a laptop's touchpad. Lift it, put it down somewhere else, and carry on: the cursor waits for you."
+                    : "Hold the pen about a finger's width above the tablet and move it around. The cursor follows without the pen touching anything.",
                 Show = () => Bar(() => travel / 250),
-                Sample = s => { if (s.Pressure == 0 && last.Time > 0 && s.Time - last.Time < 0.1) travel += SignalStats.Distance(last, s); },
+                Sample = s => { if (Moving(s) && Moving(last) && s.Time - last.Time < 0.1) travel += SignalStats.Distance(last, s); },
                 Done = () => travel > 250
             });
             list.Add(new Step
             {
-                Title = "One comfortable sweep", Text = "Hovering, sweep from left to right as far as feels easy, then lift the pen away. Do that three times. This sets your speed.",
+                Title = "One comfortable sweep", Text = (Touch ? "Touch down on the left and slide right" : "Hovering, sweep from left to right") + " as far as feels easy, then lift the pen away. Do that three times. This sets your speed.",
                 Show = () => Counter(Sweeps, () => sweeps.Count),
                 Sample = Sweep, Done = () => sweeps.Count >= Sweeps
             });
             list.Add(new Step
             {
-                Title = "Hold it still", Text = "Hover over one spot and keep the pen as still as you can for two seconds. This sets how much shake to smooth out.",
+                Title = "Hold it still", Text = (Touch ? "Rest the pen on one spot" : "Hover over one spot") + " and keep it as still as you can for two seconds. This sets how much shake to smooth out.",
                 Show = () => { still.Clear(); return Bar(() => double.IsNaN(shake) ? (still.Count == 0 ? 0 : (still[still.Count - 1].Time - still[0].Time) / 2) : 1); },
                 Sample = Still, Done = () => !double.IsNaN(shake)
             });
@@ -121,6 +169,12 @@ namespace Penchant.Ui
             });
             list.Add(new Step
             {
+                Title = "Double-tap", Text = "Tap twice quickly, three times over, the way you'd open a file." + (Touch ? " To drag something later: tap, touch again right away, and slide." : ""),
+                Show = () => { liftedAt = -10; return Counter(DoubleTaps, () => gaps.Count); },
+                Sample = DoubleTap, Taps = true, Done = () => gaps.Count >= DoubleTaps
+            });
+            list.Add(new Step
+            {
                 Title = "Find the corners", Text = "Touch the pen down in each corner of the drawing area. When the pen gets close to an edge, a small arc by the cursor tells you which side is running out.",
                 Show = Corners, Sample = Corner, Taps = true, Done = () => corners.All(c => c)
             });
@@ -129,6 +183,13 @@ namespace Penchant.Ui
                 Title = "Your buttons", Text = "Press each button to see what it does. You can change any of them later from the taskbar icon.",
                 Show = ButtonList, Input = (i, down) => { if (down && pressed.Add(i)) stage.Content = ButtonList(); }, Done = () => pressed.Count(i => i != Inputs.Tip) >= Math.Min(2, Model.PenButtons + Model.Buttons)
             });
+            string opens = string.Join(" or ", new[] { Inputs.Pen1, Inputs.Pen2 }.Where(i => S.Current.Double.ContainsKey(Inputs.Key(i)) && S.Current.Double[Inputs.Key(i)].Action == Actions.Keyboard).Select(i => i == Inputs.Pen1 ? "1" : "2"));
+            if (Model.PenButtons > 0 && opens != "")
+                list.Add(new Step
+                {
+                    Title = "Type with the pen", Text = "Press pen button " + opens + " twice quickly. A keyboard opens and the whole tablet becomes its keys: hover to aim, tap to type. Try typing \"hello\".",
+                    Show = Practice, Input = KeyboardPress, Done = () => practice != null && practice.Text.Trim().Length >= 3, Leave = Host.HideKeyboard
+                });
             int menuButton = MenuButton();
             if (menuButton >= 0)
                 list.Add(new Step
@@ -137,7 +198,12 @@ namespace Penchant.Ui
                     Show = () => { Host.Engine.PracticeMenu = true; return Bar(() => menuTried ? 1 : 0); },
                     Done = () => menuTried, Leave = () => Host.Engine.PracticeMenu = false
                 });
-            list.Add(new Step { Title = "Ready", Text = "Penchant lives next to the clock. Click the pen icon there any time. If you can't see it, open the ^ arrow and drag it onto the taskbar.", Show = Summary, Done = () => true });
+            list.Add(new Step
+            {
+                Title = "Made for your hand", Text = "Pick a set, then move the pen around and feel the difference. Whatever is picked is what you get.",
+                Show = Compare, Done = () => true
+            });
+            list.Add(new Step { Title = "Ready", Taps = false, Text = "Penchant lives next to the clock. Click the pen icon there any time. If you can't see it, open the ^ arrow and drag it onto the taskbar.", Show = Summary, Done = () => true });
             return list;
         }
 
@@ -173,7 +239,7 @@ namespace Penchant.Ui
 
         void Next()
         {
-            if (index == 0) steps = Build();    // which buttons there are is only known once the tablet is
+            if (index < 2) steps = Build();     // the steps depend on the tablet, and on how it should move
             if (index < steps.Count - 1) { Show(index + 1); return; }
             Finish();
             Close();
@@ -187,7 +253,7 @@ namespace Penchant.Ui
             Host.Engine.MuteTip = steps[index].Taps && !done && Host.Now - shownAt < 25;
             next.Content = index == steps.Count - 1 ? "Start using it" : done ? "Next" : index == 0 ? "Next" : "Skip this";
             next.IsEnabled = index != 0 || done;
-            feedback.Text = done && index > 0 && index < steps.Count - 1 ? "Got it." : "";
+            feedback.Text = done && index > 1 && index != steps.Count - 2 && index < steps.Count - 1 ? "Got it." : "";
             if (index == 0 && shownState != Host.Tablet.State) stage.Content = Welcome();
             if (frame != null) frame();
         }
@@ -203,8 +269,12 @@ namespace Penchant.Ui
 
         // ---- measuring ----
 
+        /// <summary>Whether this position would move the cursor.</summary>
+        bool Moving(Sample s) { return s.Time > 0 && (Touch ? s.RawPressure > 0 : s.Pressure == 0); }
+
         void Sweep(Sample s)
         {
+            if (Touch && s.RawPressure == 0) { if (sweeping) EndSweep(); return; }
             if (sweeping && s.Time - last.Time > 0.1) EndSweep();
             if (!sweeping) { sweeping = true; sweepFrom = sweepTo = s.X; }
             sweepFrom = Math.Min(sweepFrom, s.X);
@@ -221,6 +291,7 @@ namespace Penchant.Ui
         void Still(Sample s)
         {
             if (!double.IsNaN(shake)) return;
+            if (Touch && s.RawPressure == 0) { still.Clear(); return; }
             if (still.Count > 0 && (s.Time - still[still.Count - 1].Time > 0.1 || SignalStats.Distance(still[0], s) > 3)) still.Clear();
             still.Add(s);
             if (s.Time - still[0].Time > 2) shake = SignalStats.Spread(still);
@@ -239,6 +310,29 @@ namespace Penchant.Ui
                 touching = false;
                 if (s.Time - contact.Time < 0.8 && peaks.Count < Taps) { peaks.Add(contactPeak); drifts.Add(contactDrift); }
             }
+        }
+
+        void DoubleTap(Sample s)
+        {
+            bool on = s.RawPressure > 0;
+            if (on && !touching)
+            {
+                double gap = s.Time - liftedAt;
+                if (gap > 0.02 && gap < 0.5 && gaps.Count < DoubleTaps) { gaps.Add(gap); liftedAt = -10; skipLift = true; }
+            }
+            if (!on && touching) { if (!skipLift) liftedAt = s.Time; skipLift = false; }
+            touching = on;
+        }
+
+        void KeyboardPress(int input, bool down)
+        {
+            if (!down || input < Inputs.Pen1 || input > Inputs.Pen2) return;
+            double gap = Host.Now - buttonAt;
+            if (input != lastButton || gap > 0.7) { buttonAt = Host.Now; lastButton = input; return; }
+            buttonAt = -10;
+            pressGaps.Add(gap);
+            Host.ToggleKeyboard();
+            practice.Focus();
         }
 
         void Corner(Sample s)
@@ -335,52 +429,162 @@ namespace Penchant.Ui
             return new ScrollViewer { Content = wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         }
 
-        List<Tuple<string, string, Action>> Advise()
+        UIElement ChooseMovement()
         {
-            var p = S.Current;
-            var list = new List<Tuple<string, string, Action>>();
-            if (sweeps.Count > 0 && !p.Absolute)
+            frame = null;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(Option("\uEFA5", "Like a touchpad", "Touch to move, tap to click. Lift the pen and the cursor stays put. Best for everyday use.", Touch, () => PickMovement(true)));
+            row.Children.Add(Option("\uE70F", "Hovering", "The cursor follows the pen through the air, and touching clicks. Quick, but takes a steadier hand.", !Touch, () => PickMovement(false)));
+            return Centre(row);
+        }
+
+        void PickMovement(bool touch)
+        {
+            Host.Engine.ReleaseAll();
+            S.Current.Touchpad = touch;
+            sweeps.Clear(); peaks.Clear(); drifts.Clear(); gaps.Clear();
+            travel = 0; shake = double.NaN;
+            stage.Content = ChooseMovement();
+        }
+
+        static UIElement Option(string glyph, string name, string detail, bool on, Action click)
+        {
+            var icon = Kit.Icon(glyph, 26);
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.Margin = new Thickness(0, 4, 0, 12);
+            var button = new Button { Style = Kit.Find("Quiet"), Width = 260, Height = 170, Padding = new Thickness(16), VerticalContentAlignment = VerticalAlignment.Top, Content = Kit.Stack(icon, Kit.Text(name, 15, "Fg", true), Kit.Text(detail, 13, "FgDim")) };
+            button.Click += delegate { click(); };
+            var card = Kit.Card();
+            card.Child = button;
+            card.Padding = new Thickness(0);
+            card.Margin = new Thickness(6);
+            card.BorderThickness = new Thickness(on ? 2 : 1);
+            if (on) { card.SetResourceReference(Border.BorderBrushProperty, "Accent"); icon.SetResourceReference(TextBlock.ForegroundProperty, "Accent"); }
+            return card;
+        }
+
+        UIElement Practice()
+        {
+            frame = null;
+            practice = new TextBox { Width = 420, FontSize = 18, Text = practice == null ? "" : practice.Text };
+            var box = practice;
+            box.Loaded += delegate { box.Focus(); box.CaretIndex = box.Text.Length; };
+            return Centre(box);
+        }
+
+        /// <summary>What was measured, on top of settings known to work well. Anything skipped stays at its basic value.</summary>
+        Feel Recommend()
+        {
+            var f = Feel.Of(new Profile(), new Settings());
+            if (sweeps.Count > 0) f.Speed = Advice.Speed(sweeps, System.Windows.Forms.Screen.PrimaryScreen.Bounds.Width);
+            if (!double.IsNaN(shake)) f.Smoothing = Advice.Smoothing(shake);
+            if (peaks.Count > 0) { f.TipPressure = Advice.TipPressure(peaks); f.Steadiness = Advice.Steadiness(drifts); }
+            if (gaps.Count > 0) f.TapDrag = Advice.TapDrag(gaps);
+            if (pressGaps.Count > 0) f.DoublePress = Advice.DoublePress(pressGaps);
+            return f;
+        }
+
+        UIElement Compare()
+        {
+            frame = null;
+            var best = Recommend();
+            var sets = new List<KeyValuePair<string, Feel>> { new KeyValuePair<string, Feel>("Basic", basic) };
+            if (Host.HadSettings) sets.Add(new KeyValuePair<string, Feel>("Yours before", before));
+            sets.Add(new KeyValuePair<string, Feel>("Recommended", best));
+            int picked = wantsBest ? -1 : sets.FindIndex(x => x.Value == chosen);
+            bool measured = sweeps.Count > 0 || !double.IsNaN(shake) || peaks.Count > 0 || gaps.Count > 0;
+            if (picked < 0) picked = wantsBest || measured || !Host.HadSettings ? sets.Count - 1 : 1;    // clicking through shouldn't change anything
+            if (picked == sets.Count - 1) wantsBest = true;
+            chosen = sets[picked].Value;
+            chosen.Use(S.Current, S);
+
+            var grid = new Grid { Width = 610 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (int i = 0; i < sets.Count; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(126) });
+            var glow = new Border { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(2) };
+            glow.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            glow.SetResourceReference(Border.BackgroundProperty, "Card");
+            Grid.SetColumn(glow, picked + 1);
+            Grid.SetRowSpan(glow, 20);
+            grid.Children.Add(glow);
+
+            Line(grid, "", null, sets.Select(x => x.Key).ToArray(), picked, true);
+            Action<string, string, Func<Feel, string>> row = (name, why, show) => Line(grid, name, why, sets.Select(x => show(x.Value)).ToArray(), picked, false);
+            row("Speed", sweeps.Count == 0 ? "not measured" : "you sweep " + sweeps.Average().ToString("0") + " mm", f => f.Speed.ToString("0"));
+            row("Smoothing", double.IsNaN(shake) ? "not measured" : shake.ToString("0.00") + " mm of shake", f => f.Smoothing.ToString("0"));
+            row("Acceleration", "fast strokes go further", f => f.Acceleration.ToString("0"));
+            if (Touch) row("Tap-and-drag time", gaps.Count == 0 ? "not measured" : "from your double-taps", f => f.TapDrag.ToString("0.00") + " s");
+            else
             {
-                double v = Advice.Speed(sweeps, System.Windows.Forms.Screen.PrimaryScreen.Bounds.Width);
-                list.Add(Tuple.Create("Speed", p.Speed.ToString("0") + " to " + v, (Action)(() => p.Speed = v)));
+                row("Tap pressure", peaks.Count == 0 ? "not measured" : "your lightest tap: " + peaks.Min().ToString("0") + "%", f => f.TipPressure.ToString("0") + "%");
+                row("Click steadiness", drifts.Count == 0 ? "not measured" : "how far your taps slip", f => f.Steadiness.ToString("0.0") + " mm");
             }
-            if (!double.IsNaN(shake))
+            row("Double-press time", pressGaps.Count == 0 ? "not measured" : "from opening the keyboard", f => f.DoublePress.ToString("0.00") + " s");
+
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = 0; i < sets.Count; i++)
             {
-                double v = Advice.Smoothing(shake);
-                list.Add(Tuple.Create("Smoothing", p.Smoothing.ToString("0") + " to " + v, (Action)(() => p.Smoothing = v)));
+                var set = sets[i].Value;
+                var use = Kit.Button(i == picked ? "In use" : "Try it", () => { Host.Engine.ReleaseAll(); chosen = set; wantsBest = set == best; stage.Content = Compare(); }, i == picked);
+                use.Margin = new Thickness(12, 8, 12, 10);
+                Grid.SetColumn(use, i + 1);
+                Grid.SetRow(use, grid.RowDefinitions.Count - 1);
+                grid.Children.Add(use);
             }
-            if (peaks.Count > 0)
+            return Centre(grid);
+        }
+
+        static void Line(Grid grid, string name, string why, string[] values, int picked, bool head)
+        {
+            int r = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var label = Kit.Stack(Kit.Text(name, 13.5), why == null ? null : Kit.Text(why, 11.5, "FgDim"));
+            label.Margin = new Thickness(4, 5, 0, 5);
+            Grid.SetRow(label, r);
+            grid.Children.Add(label);
+            for (int i = 0; i < values.Length; i++)
             {
-                double v = Advice.TipPressure(peaks), d = Advice.Steadiness(drifts);
-                list.Add(Tuple.Create("Tap pressure", p.TipPressure.ToString("0") + "% to " + v + "%", (Action)(() => p.TipPressure = v)));
-                list.Add(Tuple.Create("Click steadiness", p.Steadiness.ToString("0.0") + " to " + d.ToString("0.0") + " mm", (Action)(() => p.Steadiness = d)));
+                var v = Kit.Text(values[i], head ? 13 : 14.5, i == picked ? "Fg" : "FgDim", i == picked);
+                v.HorizontalAlignment = HorizontalAlignment.Center;
+                v.VerticalAlignment = VerticalAlignment.Center;
+                if (head) v.Margin = new Thickness(0, 9, 0, 4);
+                Grid.SetRow(v, r);
+                Grid.SetColumn(v, i + 1);
+                grid.Children.Add(v);
             }
-            return list;
         }
 
         UIElement Summary()
         {
             frame = null;
-            var advice = Advise();
-            var children = new List<UIElement>();
-            if (advice.Count > 0)
-            {
-                children.Add(Kit.Switch("Use what suits your hand", string.Join("     ", advice.Select(a => a.Item1 + " " + a.Item2)), useAdvice, v => useAdvice = v));
-            }
-            children.Add(Kit.Switch("Start with Windows", "So the tablet works as soon as you sign in", startWithWindows, v => startWithWindows = v));
-            children.Add(Kit.Switch("Update automatically", "Checks GitHub once a day. Your settings are always kept", S.AutoUpdate, v => S.AutoUpdate = v));
-            var stack = Kit.Stack(children.ToArray());
+            var stack = Kit.Stack(
+                Kit.Switch("Start with Windows", "So the tablet works as soon as you sign in", startWithWindows, v => startWithWindows = v),
+                Kit.Switch("Update automatically", "Checks GitHub once a day. Your settings are always kept", S.AutoUpdate, v => S.AutoUpdate = v));
             stack.VerticalAlignment = VerticalAlignment.Center;
             return stack;
         }
 
         void Finish()
         {
-            if (useAdvice) foreach (var a in Advise()) a.Item3();
+            finished = true;
+            if (chosen != null) chosen.Use(S.Current, S);
             if (Host.StartWithWindows != startWithWindows) Host.StartWithWindows = startWithWindows;
             LearnSurface();
             Host.Save();
         }
+
+        /// <summary>For screenshots: as if someone had done every step.</summary>
+        internal void Pretend()
+        {
+            sweeps.AddRange(new[] { 58.0, 63, 61 });
+            shake = 0.09;
+            peaks.AddRange(new[] { 14.0, 19, 23 });
+            drifts.AddRange(new[] { 0.4, 0.5, 0.3 });
+            gaps.AddRange(new[] { 0.14, 0.17, 0.15 });
+            pressGaps.Add(0.21);
+        }
+
+        internal int StepCount { get { return steps.Count; } }
 
         // Remember it if the tablet reaches further than its listed size.
         void LearnSurface()

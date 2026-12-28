@@ -13,15 +13,17 @@ Use a drawing tablet as your mouse, without the shaky cursor and accidental drag
 Small tablets are lovely to hold and annoying to use for anything but drawing. The cursor jumps to wherever the
 pen lands, a tap turns into a tiny drag, and the maker's driver wants to be its own application.
 
-Penchant makes the pen move the cursor the way a mouse does: lift, land somewhere else, carry on. It keeps the
+Penchant makes the pen move the cursor the way a laptop's touchpad does: slide, lift, land somewhere else, carry on. It keeps the
 cursor still while you click, and smooths out shake when you're slow but not when you're fast. It's an icon next
 to the clock and nothing else.
 
 ## What it does
 
-- **Moves like a mouse, or like a tablet.** Switch per profile, or automatically when an app such as osu! is in front.
-- **Setup that measures your hand.** Two minutes of hovering, sweeping and tapping sets speed, smoothing and click pressure.
-- **Every button is yours.** Clicks, shortcuts, scrolling, precision mode, opening files. One button can act as a Ctrl key for the tablet, giving all the others a second job.
+- **Works like a touchpad.** Touch to move, tap to click, tap twice to double-click, lift and the cursor stays put. Prefer hovering, or a tablet that maps to the screen? Switch in a second, or automatically when an app such as osu! is in front.
+- **A keyboard for the pen.** Press a pen button twice and the whole tablet becomes the keys: hover to aim, tap to type.
+- **Reads to you.** Select text anywhere and hear it, with the words lighting up as they're spoken.
+- **Setup that measures your hand.** A few minutes of sweeping and tapping, then try the recommended settings next to the basic ones and keep what feels best.
+- **Every button is yours.** Clicks, shortcuts, scrolling, precision mode, opening files. One button can act as a Ctrl key for the tablet, giving all the others a second job, and pressing twice can do something else again.
 - **Circle menu.** Hold a button, flick toward Copy, Paste or anything you put there, let go.
 - **Tells you when you're running out of tablet** with a small arc by the cursor.
 - **Tablet check** finds dead spots, a choppy signal, shake and conflicting drivers.

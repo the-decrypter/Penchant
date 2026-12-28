@@ -12,6 +12,7 @@ namespace Penchant.Windows
         [StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
 
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+        [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -37,10 +38,10 @@ namespace Penchant.Windows
             return GetDpiForMonitor(MonitorFromPoint(new Point { X = x, Y = y }, 2), 0, out dx, out dy) == 0 ? dx / 96.0 : 1;
         }
 
-        /// <summary>Never takes focus, never catches clicks, doesn't show in Alt+Tab.</summary>
-        public static void MakeOverlay(IntPtr h)
+        /// <summary>Never takes focus, doesn't show in Alt+Tab.</summary>
+        public static void MakeOverlay(IntPtr h, bool clickable)
         {
-            const int style = 0x08000000 | 0x00000020 | 0x00000080 | 0x00000008;
+            long style = 0x08000000L | 0x00000080 | 0x00000008 | (clickable ? 0L : 0x00000020L);
             SetWindowLongPtr(h, -20, new IntPtr(GetWindowLongPtr(h, -20).ToInt64() | style));
         }
 

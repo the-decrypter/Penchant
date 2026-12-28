@@ -41,6 +41,7 @@ namespace Penchant.Tests
 
         public Rig()
         {
+            Settings.Current.Touchpad = false;
             Settings.Current.Smoothing = 0;
             Settings.Current.Acceleration = 0;
             Settings.Current.Speed = 10;
@@ -85,9 +86,14 @@ namespace Penchant.Tests
         static int Main(string[] args)
         {
             if (args.Length == 2 && args[0] == "--screens") { Screens.Save(args[1]); return 0; }
+            if (args.Length == 1 && args[0] == "--live") return Live.Run();
             Movement();
             Clicks();
             Buttons();
+            Touchpad();
+            DoublePresses();
+            Modes();
+            Focus();
             CircleMenu();
             EdgeHints();
             Tutorial();
@@ -140,11 +146,11 @@ namespace Penchant.Tests
             Same("lifting lets go", "left+ left-", r.Out.Text);
 
             r = new Rig();
-            r.Pen(50, 40).Pen(50, 40, 0, 1).Pen(50, 40).Pen(50, 40, 0, 2).Pen(50, 40);
+            r.Pen(50, 40).Pen(50, 40, 0, 1).Pen(50, 40).Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.4);
             Same("pen buttons are left and right click", "left+ left- right+ right-", r.Out.Text);
 
             r = new Rig();
-            r.Pen(50, 40, 0, 2).Wait(0.5);
+            r.Pen(50, 40, 0, 2).Wait(0.5).Wait(0.5);
             Same("a pen button is let go when the pen leaves", "right+ right-", r.Out.Text);
 
             r = new Rig();
@@ -170,6 +176,137 @@ namespace Penchant.Tests
             r.Engine.TogglePause();
             r.Pen(50, 40).Pen(60, 40, 3000).Button(2, true).Button(2, false);
             Check("nothing happens while paused", r.Out.Text == "" && r.Out.X == 500);
+        }
+
+        static Rig TouchRig()
+        {
+            var r = new Rig();
+            r.Settings.Current.Touchpad = true;
+            return r;
+        }
+
+        static void Touchpad()
+        {
+            var r = TouchRig();
+            r.Pen(20, 20).Pen(60, 20);
+            Check("touchpad: hovering doesn't move the cursor", r.Out.X == 500);
+            r.Pen(50, 40, 800);
+            for (int i = 1; i <= 20; i++) r.Pen(50 + i, 40, 800);
+            Check("touching does", About(r.Out.X, 700, 12) && r.Out.Text == "");
+            int x = r.Out.X;
+            r.Pen(70, 40).Pen(20, 60).Pen(20, 60, 800).Pen(20.2, 60, 800);
+            Check("lifting and touching elsewhere carries on from the same place", r.Out.X == x);
+            for (int i = 1; i <= 10; i++) r.Pen(20 + i, 60, 800);
+            Check("and keeps working after a lift", r.Out.X > x + 60);
+
+            r = TouchRig();
+            r.Pen(50, 40).Pen(50, 40, 500).Pen(50.3, 40.1, 900).Pen(50, 40);
+            Same("a tap presses straight away", "left+", r.Out.Text);
+            r.Wait(0.3);
+            Check("and lets go, without moving", r.Out.Text == "left+ left-" && r.Out.X == 500);
+
+            r = TouchRig();
+            r.Pen(50, 40, 500).Pen(50, 40).Wait(0.1).Pen(50.8, 40.5, 500).Pen(50.8, 40.5).Wait(0.1).Pen(50, 40).Wait(0.3);
+            Check("two taps are a double-click on one spot", r.Out.Text == "left+ left- left+ left-" && r.Out.X == 500 && r.Out.Y == 500);
+
+            r = TouchRig();
+            r.Pen(50, 40, 500).Pen(50, 40).Wait(0.1).Pen(50, 40, 500);
+            for (int i = 1; i <= 20; i++) r.Pen(50 + i, 40, 500);
+            r.Wait(0.05);
+            Check("tap, then touch and slide, drags", r.Out.Text == "left+" && r.Out.X > 600);
+            r.Pen(70, 40);
+            Same("until lifted", "left+ left-", r.Out.Text);
+
+            r = TouchRig();
+            r.Pen(50, 40, 800);
+            for (int i = 0; i < 80; i++) r.Pen(50, 40, 800);
+            r.Pen(50, 40).Wait(0.3);
+            Same("resting the pen isn't a tap", "", r.Out.Text);
+
+            r = TouchRig();
+            r.Pen(98, 30, 800);
+            for (int i = 1; i <= 20; i++) r.Pen(98, 30 + i, 800);
+            Check("sliding down the right edge scrolls", r.Out.Text.StartsWith("wheel-1") && r.Out.Y == 500);
+
+            r = TouchRig();
+            r.Pen(90, 40, 800, 1);
+            for (int i = 1; i <= 10; i++) r.Pen(90 + i, 40, 800, 1);
+            x = r.Out.X;
+            for (int i = 0; i < 40; i++) r.Pen(100, 40, 800, 1);
+            Check("a drag keeps going at the edge of the tablet", r.Out.X > x + 60 && r.Out.Text == "left+");
+
+            r = TouchRig();
+            r.Pen(50, 40, 500).Wait(0.05);
+            r.Engine.ReleaseAll();
+            r.Pen(50, 40, 500).Pen(50, 40);
+            r.Engine.ReleaseAll();
+            Same("nothing stays pressed", "left+ left-", r.Out.Text);
+
+            r = new Rig();
+            r.Settings.Current.Steadiness = 0;
+            r.Pen(50, 40).Pen(50, 40, 2000).Pen(50, 40).Wait(0.05).Pen(51.5, 40).Pen(51.5, 40, 2000);
+            Check("hover mode: a double-click lands on one spot too", r.Out.X == 500);
+        }
+
+        static void DoublePresses()
+        {
+            var seen = new List<Command>();
+            var r = new Rig();
+            r.Engine.Requested += seen.Add;
+            r.Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.1).Pen(50, 40).Wait(0.4);
+            Check("pressing pen button 2 twice opens the keyboard, and nothing else", r.Out.Text == "" && seen.SequenceEqual(new[] { Command.Keyboard }));
+
+            seen.Clear();
+            r = new Rig();
+            r.Engine.Requested += seen.Add;
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 1).Pen(50, 40);
+            Check("pen button 1 clicks first, then opens it", r.Out.Text == "left+ left-" && seen.SequenceEqual(new[] { Command.Keyboard }));
+
+            seen.Clear();
+            r = new Rig();
+            r.Engine.Requested += seen.Add;
+            r.Pen(50, 40, 0, 2);
+            for (int i = 0; i < 60; i++) r.Pen(50, 40, 0, 2);
+            Same("holding pen button 2 holds the right button", "right+", r.Out.Text);
+            r.Pen(50, 40).Wait(0.1).Pen(50, 40).Wait(0.1).Pen(50, 40).Wait(0.1).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 2).Pen(50, 40).Wait(0.4);
+            Check("two slow presses are two clicks", r.Out.Text == "right+ right- right+ right-" && seen.Count == 0);
+        }
+
+        static void Modes()
+        {
+            var r = TouchRig();
+            r.Pen(50, 40).Button(4, true).Pen(44, 34).Button(4, false);
+            Check("Modes opens a second ring", r.Out.MenuOpen && r.Engine.MenuEntries.Any(m => m.Label == "osu!") && r.Out.Text == "");
+            r.Pen(44, 26).Pen(44, 26, 800).Pen(44, 26);
+            Check("up is the first profile", !r.Out.MenuOpen && r.Settings.Active == 0);
+
+            r = TouchRig();
+            r.Pen(50, 40).Button(4, true).Pen(44, 34).Button(4, false);
+            int wanted = r.Engine.MenuEntries.FindIndex(m => m.Label == "Touchpad off"), n = r.Engine.MenuEntries.Count;
+            double angle = wanted * 2 * Math.PI / n;
+            double x = 44 + Math.Sin(angle) * 9, y = 34 - Math.Cos(angle) * 9;
+            r.Pen(x, y).Pen(x, y, 800).Pen(x, y).Wait(0.3);
+            Check("touchpad mode can be turned off there", !r.Settings.Current.Touchpad && r.Out.Text == "");
+
+            var old = new Settings { Version = 10 };
+            old.Profiles.Add(new Profile().With("pen1", new Binding(Actions.LeftClick), null));
+            old.Menu = new List<MenuEntry> { new MenuEntry("Copy", "Ctrl+C"), new MenuEntry("Mine", "F9"), new MenuEntry("Enter", "Enter") };
+            old.Repair();
+            Check("settings from 1.0 gain the new features and keep the rest", old.Current.Touchpad && old.Current.Double.Count == 2 && old.Menu[1].Keys == "F9" && old.Menu[2].Action == Actions.Modes);
+        }
+
+        static void Focus()
+        {
+            var r = TouchRig();
+            r.Engine.Focus(new ScreenArea(400, 700, 1000, 300));
+            r.Pen(50.8, 38.1);
+            Check("the tablet becomes the keyboard", About(r.Out.X, 900) && About(r.Out.Y, 850));
+            r.Pen(0, 0);
+            Check("corner to corner", r.Out.X == 400 && r.Out.Y == 700);
+            r.Pen(0, 0, 900).Pen(0, 0);
+            Same("tapping presses a key", "left+ left-", r.Out.Text);
+            r.Engine.Focus(null);
+            Check("and the cursor goes back where it was", r.Out.X == 500 && r.Out.Y == 500);
         }
 
         static void CircleMenu()
@@ -358,6 +495,18 @@ namespace Penchant.Tests
 
             Check("advice: speed", Advice.Speed(new[] { 60.0, 70, 80 }, 1920) == 25);
             Check("advice: shaky hands get more smoothing", Advice.Smoothing(0.3) > Advice.Smoothing(0.05) && Advice.Smoothing(9) <= 65);
+            Check("advice: drag time covers the slowest double-tap", Advice.TapDrag(new[] { 0.12, 0.2 }) == 0.25);
+
+            var typing = new Typing();
+            typing.Type("tomo");
+            Check("words are finished", typing.Suggest(3).Contains("tomorrow"));
+            typing.Forget();
+            typing.Type("Tha");
+            Check("with the capital kept", typing.Suggest(4).Count > 0 && typing.Suggest(4).All(w => w.StartsWith("Tha")));
+            typing.Type("t. ");
+            Check("a sentence starts with a capital", typing.WantsCapital && typing.Word == "");
+            typing.Type("O");
+            Check("only its first letter", !typing.WantsCapital);
             Check("advice: a light tap still registers", Advice.TipPressure(new[] { 10.0, 30, 25 }) == 4);
         }
     }
