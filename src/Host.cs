@@ -48,12 +48,16 @@ namespace Penchant
         readonly Timer penTimer;
         readonly MenuOverlay menu;
         readonly EdgeOverlay edge;
+        readonly HintOverlay hint;
 
         Panel panel;
         Tutorial tutorial;
         Checkup checkup;
         Board board;
         Reader reader;
+        GestureSetup gestureSetup;
+        GameSetup gameSetup;
+        Process trainer;
         double panelClosed = -1, lastReport = -10, nextUpdateCheck = 30;
         bool? announced;
         int profileBeforeApp = -1;
@@ -75,6 +79,7 @@ namespace Penchant
             Notice = new Notice();
             menu = new MenuOverlay();
             edge = new EdgeOverlay();
+            hint = new HintOverlay();
             if (preview) { Tablet.Pretend(TabletModel.All.First(t => t.Name == "VEIKK VK430 V2")); return; }
 
             Engine.Requested += c => ui.BeginInvoke((Action)(() => Handle(c)));
@@ -88,7 +93,7 @@ namespace Penchant
             saveTimer.Tick += delegate { Save(); };
             connectionTimer.Tick += delegate { connectionTimer.Stop(); AnnounceConnection(); };
             watchTimer.Tick += delegate { Watch(); };
-            penTimer = new Timer(delegate { Engine.Tick(Now); }, null, 50, 50);
+            penTimer = new Timer(delegate { Engine.Tick(Now); }, null, 20, 20);
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
 
             tray.MouseUp += OnTrayClick;
@@ -105,10 +110,11 @@ namespace Penchant
         void OnReport(TabletReport r)
         {
             double now = Now;
-            if (r.HasPen)
+            if (r.OutOfRange) lastReport = -10;     // the tablet says so itself, so it isn't a signal problem
+            else if (r.HasPen)
             {
                 double gap = now - lastReport;
-                if (gap > 0.035 && gap < 0.1) gaps++;
+                if (gap > 0.055 && gap < 0.1) gaps++;
                 lastReport = now;
             }
             Engine.Process(r, now);
@@ -168,11 +174,12 @@ namespace Penchant
                 nextUpdateCheck = Now + 24 * 3600;
                 Updater.Check();
             }
-            if (s.AutoUpdate && Updater.Ready != null && Now - lastReport > 300 && panel == null && tutorial == null && checkup == null && (board == null || !board.IsVisible) && (reader == null || !reader.IsVisible)) InstallUpdate();
+            if (s.AutoUpdate && Updater.Ready != null && Now - lastReport > 300 && panel == null && tutorial == null && gestureSetup == null && gameSetup == null && trainer == null && checkup == null && (board == null || !board.IsVisible) && (reader == null || !reader.IsVisible)) InstallUpdate();
         }
 
         void FollowApp(string app)
         {
+            if (trainer != null) return;
             var s = Engine.Settings;
             int wanted = s.Profiles.FindIndex(p => p.Apps.Any(a => a.Equals(app, StringComparison.OrdinalIgnoreCase)));
             if (wanted >= 0 && wanted != s.Active && profileBeforeApp < 0)
@@ -302,6 +309,7 @@ namespace Penchant
 
         public void ToggleTouchpad()
         {
+            if (Engine.Settings.Current.Game) return;
             Change(delegate { Engine.Settings.Current.Touchpad = !Engine.Settings.Current.Touchpad; });
         }
 
@@ -324,6 +332,8 @@ namespace Penchant
         public void ShowTutorial()
         {
             HideKeyboard();
+            if (gestureSetup != null) gestureSetup.Close();
+            if (gameSetup != null) gameSetup.Close();
             if (tutorial == null) { tutorial = new Tutorial(this); tutorial.Show(); }
             tutorial.Activate();
         }
@@ -335,6 +345,89 @@ namespace Penchant
             Engine.Settings.LastSeenVersion = Updater.Current.ToString();
             Save();
             Refresh();
+        }
+
+        // ---- experiments ----
+
+        /// <summary>Whether the connected tablet has been through the gesture setup.</summary>
+        public GestureFit GestureFit
+        {
+            get
+            {
+                GestureFit fit;
+                return Tablet.Model != null && Engine.Settings.Fits.TryGetValue(Tablet.Model.Name, out fit) ? fit : null;
+            }
+        }
+
+        public void SetGestures(bool on) { Change(delegate { Engine.Settings.Gestures = on; }); }
+
+        public void ShowGestureSetup()
+        {
+            HideKeyboard();
+            if (tutorial != null || gameSetup != null) return;
+            if (gestureSetup == null)
+            {
+                gestureSetup = new GestureSetup(this);
+                gestureSetup.Closed += delegate { gestureSetup = null; Refresh(); };
+                gestureSetup.Show();
+            }
+            gestureSetup.Activate();
+        }
+
+        public Profile GameProfile { get { return Engine.Settings.Profiles.Find(p => p.Game); } }
+
+        public void ShowGameSetup()
+        {
+            HideKeyboard();
+            if (tutorial != null || gestureSetup != null) return;
+            if (gameSetup == null)
+            {
+                gameSetup = new GameSetup(this);
+                gameSetup.Closed += delegate { gameSetup = null; Refresh(); };
+                gameSetup.Show();
+            }
+            gameSetup.Activate();
+        }
+
+        /// <summary>Its settings are kept, so it can come back without another setup.</summary>
+        public void SetGameMode(Profile profile)
+        {
+            var s = Engine.Settings;
+            profileBeforeApp = -1;
+            Change(delegate
+            {
+                var now = s.Profiles.Find(p => p.Game);
+                var active = s.Current;
+                s.Profiles.RemoveAll(p => p.Game);
+                if (profile == null) s.ParkedGame = now; else { s.Profiles.Add(profile); s.ParkedGame = null; }
+                s.Active = Math.Max(0, s.Profiles.IndexOf(active));
+            });
+        }
+
+        /// <summary>Opens the shooting range in a process of its own, with the pen in game mode until it closes.</summary>
+        public void RunTrainer(bool find, Action<double> found)
+        {
+            if (trainer != null || GameProfile == null) return;
+            var game = GameProfile;
+            int before = Engine.Settings.Active;
+            bool listening = Engine.ListenOnly;
+            Engine.ReleaseAll();
+            lock (Engine.Sync) { Engine.Settings.Active = Engine.Settings.Profiles.IndexOf(game); Engine.ListenOnly = false; }
+            double degrees = GameInfo.Find(game.GameName).Yaw * game.GameSens;
+            trainer = new Process { StartInfo = new ProcessStartInfo(Forms.Application.ExecutablePath, "--trainer " + degrees.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + (find ? " --find" : "")) { UseShellExecute = false }, EnableRaisingEvents = true };
+            trainer.Exited += delegate
+            {
+                int code = trainer.ExitCode;
+                ui.BeginInvoke((Action)delegate
+                {
+                    trainer = null;
+                    Engine.ReleaseAll();
+                    lock (Engine.Sync) { Engine.Settings.Active = Math.Min(before, Engine.Settings.Profiles.Count - 1); Engine.ListenOnly = listening && (gameSetup != null || tutorial != null || gestureSetup != null || checkup != null); }
+                    Refresh();
+                    if (found != null && code > 100 && code < 5000) found(code / 1000.0);
+                });
+            };
+            trainer.Start();
         }
 
         // ---- keyboard and voice ----
@@ -427,7 +520,8 @@ namespace Penchant
             var m = new System.Windows.Controls.ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint, FontSize = 14 };
             Add(m, "Open Penchant", false, ShowPanel);
             Add(m, "Pause tablet", Engine.Paused, Engine.TogglePause);
-            if (!Engine.Settings.Current.Absolute) Add(m, "Touchpad mode", Engine.Settings.Current.Touchpad, ToggleTouchpad);
+            if (!Engine.Settings.Current.Absolute && !Engine.Settings.Current.Game) Add(m, "Touchpad mode", Engine.Settings.Current.Touchpad, ToggleTouchpad);
+            if (GameProfile != null) Add(m, "Aim trainer", false, () => RunTrainer(false, null));
             Add(m, "Keyboard", board != null && board.IsVisible, ToggleKeyboard);
             m.Items.Add(Line());
             for (int i = 0; i < Engine.Settings.Profiles.Count; i++) { int index = i; Add(m, Engine.Settings.Profiles[i].Name, i == Engine.Settings.Active, () => SelectProfile(index)); }
@@ -559,6 +653,15 @@ namespace Penchant
         }
 
         void IOutput.ShowMenu(int x, int y, int selected) { var entries = Engine.MenuEntries; ui.BeginInvoke((Action)(() => menu.Present(x, y, entries, Engine.Settings.MenuSize, selected))); }
+        void IOutput.Turn(int x, int y) { InputSender.Turn(x, y); }
+        void IOutput.WheelSide(int delta) { InputSender.WheelSide(delta); }
+        bool IOutput.CursorShown() { return Native.CursorShown(); }
+        void IOutput.ShowHint(string text)
+        {
+            Native.Point p;
+            Native.GetCursorPos(out p);
+            ui.BeginInvoke((Action)(() => hint.Present(p.X, p.Y, text)));
+        }
         void IOutput.HideMenu() { ui.BeginInvoke((Action)(() => menu.Hide())); }
         void IOutput.ShowEdges(int x, int y, Edges edges) { ui.BeginInvoke((Action)(() => edge.Present(x, y, edges, Engine.Settings.HintSize))); }
     }

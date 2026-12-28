@@ -19,6 +19,8 @@ namespace Penchant
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length >= 2 && args[0] == "--trainer") return Train(args);
+
             // The installer uses --quit to close a running copy, and --setup to open the tutorial.
             bool first;
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, "Penchant.Show"))
@@ -50,6 +52,18 @@ namespace Penchant
                 app.Run();
                 return 0;
             }
+        }
+
+        /// <summary>The aim trainer. It gets the graphics card, which the rest of the app leaves alone.</summary>
+        static int Train(string[] args)
+        {
+            double degrees;
+            if (!double.TryParse(args[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out degrees) || degrees <= 0) return 0;
+            var app = new Application();
+            Theme.Load(app.Resources);
+            var trainer = new Trainer(degrees, args.Contains("--find"));
+            app.Run(trainer);
+            return (int)(trainer.BestGain * 1000);
         }
 
         static void Log(string folder, object error)

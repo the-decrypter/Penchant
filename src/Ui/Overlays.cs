@@ -205,6 +205,30 @@ namespace Penchant.Ui
         }
     }
 
+    /// <summary>One word beside the cursor while a pen gesture is under way.</summary>
+    class HintOverlay : Overlay
+    {
+        readonly TextBlock text = Kit.Text("", 12.5, "AccentFg", true);
+
+        public HintOverlay()
+        {
+            Width = 260; Height = 110;
+            Opacity = 0;
+            var pill = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 4, 12, 5), Child = text, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+            pill.SetResourceReference(Border.BackgroundProperty, "Accent");
+            Content = pill;
+        }
+
+        public void Present(int x, int y, string word)
+        {
+            if (word == "") { if (IsVisible) Fade(0, 120); return; }
+            text.Text = word;
+            CentreOn(x, y);
+            if (!IsVisible) Show();
+            Fade(1, 70);
+        }
+    }
+
     /// <summary>A line of text above the taskbar, like the volume pop-up. No sound, no notification centre, gone in two seconds.</summary>
     class Notice : Overlay
     {

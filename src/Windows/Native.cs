@@ -12,6 +12,16 @@ namespace Penchant.Windows
         [StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
 
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+
+        [StructLayout(LayoutKind.Sequential)] struct CursorInfo { public int Size, Flags; public IntPtr Handle; public Point At; }
+        [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+
+        /// <summary>Games hide the cursor while you play and show it in menus.</summary>
+        public static bool CursorShown()
+        {
+            var i = new CursorInfo { Size = Marshal.SizeOf(typeof(CursorInfo)) };
+            return !GetCursorInfo(ref i) || (i.Flags & 1) != 0 && i.Handle != IntPtr.Zero;
+        }
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();

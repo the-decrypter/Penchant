@@ -100,7 +100,7 @@ namespace Penchant.Core
         public static double Steadiness(IList<double> drifts) { return Math.Round(Clamp(drifts.Max() * 1.4, 0.4, 2.5), 1); }
 
         /// <summary>A little longer than the slowest double-tap, so a second touch is never missed.</summary>
-        public static double TapDrag(IList<double> gaps) { return Math.Round(Clamp(gaps.Max() * 1.25, 0.15, 0.4), 2); }
+        public static double TapDrag(IList<double> gaps) { return Math.Round(Clamp(gaps.Max() * 1.5, 0.22, 0.45), 2); }
 
         public static double DoublePress(IList<double> gaps) { return Math.Round(Clamp(gaps.Max() * 1.4, 0.25, 0.6), 2); }
 

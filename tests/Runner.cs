@@ -28,6 +28,13 @@ namespace Penchant.Tests
         public void ShowMenu(int x, int y, int selected) { MenuOpen = true; Selected = selected; }
         public void HideMenu() { MenuOpen = false; }
         public void ShowEdges(int x, int y, Edges edges) { Edges = edges; }
+        public int TurnedX, TurnedY;
+        public bool Cursor = true;
+        public string Hint = "";
+        public void Turn(int x, int y) { TurnedX += x; TurnedY += y; }
+        public void WheelSide(int d) { Log.Add("side" + Math.Sign(d)); }
+        public bool CursorShown() { return Cursor; }
+        public void ShowHint(string text) { Hint = text; }
     }
 
     /// <summary>An engine with a VK430 plugged in, and shorthand for using it.</summary>
@@ -56,6 +63,23 @@ namespace Penchant.Tests
             int x = (int)(mmX / 101.6 * 50800), y = (int)(mmY / 76.2 * 31750);
             return Send(9, 0x41, 0xA0 | penButtons << 1, x & 255, x >> 8 & 255, x >> 16, y & 255, y >> 8 & 255, y >> 16, pressure & 255, pressure >> 8, 0, 0);
         }
+
+        /// <summary>A quick tap, sliding a little the way real ones do.</summary>
+        public Rig Tap(double x, double y, int pressure = 500, double slip = 0.2, int reports = 8)
+        {
+            Pen(x, y);
+            for (int i = 0; i < reports; i++) Pen(x + slip * i / (reports - 1), y, pressure);
+            return Pen(x + slip, y);
+        }
+
+        public Rig Slide(double x, double y, double toX, double toY, int steps = 20, int pressure = 800, int penButtons = 0)
+        {
+            for (int i = 0; i <= steps; i++) Pen(x + (toX - x) * i / steps, y + (toY - y) * i / steps, pressure, penButtons);
+            return this;
+        }
+
+        /// <summary>What a VK430 says when it loses the pen, which it does for 45 ms around every press of a pen button.</summary>
+        public Rig Gone() { return Send(9, 0x41, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
 
         public Rig Button(int number, bool down) { return Send(9, 0x42, 1, down ? 1 : 0, 1 << number - 1, 0, 0, 0, 0, 0, 0, 0, 0); }
 
@@ -86,12 +110,17 @@ namespace Penchant.Tests
         static int Main(string[] args)
         {
             if (args.Length == 2 && args[0] == "--screens") { Screens.Save(args[1]); return 0; }
+            if (args.Length == 2 && args[0] == "--replay") { Replay(args[1]); return 0; }
             if (args.Length == 1 && args[0] == "--live") return Live.Run();
             Movement();
             Clicks();
             Buttons();
             Touchpad();
             DoublePresses();
+            Blinks();
+            Gestures();
+            GameMode();
+            Range();
             Modes();
             Focus();
             CircleMenu();
@@ -190,32 +219,41 @@ namespace Penchant.Tests
             var r = TouchRig();
             r.Pen(20, 20).Pen(60, 20);
             Check("touchpad: hovering doesn't move the cursor", r.Out.X == 500);
-            r.Pen(50, 40, 800);
-            for (int i = 1; i <= 20; i++) r.Pen(50 + i, 40, 800);
+            r.Slide(50, 40, 70, 40);
             Check("touching does", About(r.Out.X, 700, 12) && r.Out.Text == "");
             int x = r.Out.X;
-            r.Pen(70, 40).Pen(20, 60).Pen(20, 60, 800).Pen(20.2, 60, 800);
+            r.Pen(70, 40).Pen(20, 60).Wait(0.1).Pen(20, 60).Pen(20, 60, 800).Pen(20.2, 60, 800);
             Check("lifting and touching elsewhere carries on from the same place", r.Out.X == x);
-            for (int i = 1; i <= 10; i++) r.Pen(20 + i, 60, 800);
+            r.Slide(20.2, 60, 30, 60);
             Check("and keeps working after a lift", r.Out.X > x + 60);
 
             r = TouchRig();
-            r.Pen(50, 40).Pen(50, 40, 500).Pen(50.3, 40.1, 900).Pen(50, 40);
+            r.Tap(50, 40);
             Same("a tap presses straight away", "left+", r.Out.Text);
-            r.Wait(0.3);
-            Check("and lets go, without moving", r.Out.Text == "left+ left-" && r.Out.X == 500);
+            r.Wait(0.03);
+            Check("and lets go at once, without moving", r.Out.Text == "left+ left-" && r.Out.X == 500);
+
+            foreach (var slip in new[] { new[] { 1.4, 13 }, new[] { 2.7, 14 }, new[] { 3.1, 14 }, new[] { 4.4, 15 } })
+            {
+                r = TouchRig();
+                r.Tap(50, 40, 6000, slip[0], (int)slip[1]).Wait(0.1);
+                Check("a tap that slips " + slip[0] + " mm still clicks, where it began", r.Out.Text == "left+ left-" && r.Out.X == 500);
+            }
+            r = TouchRig();
+            r.Slide(50, 40, 54, 40, 40).Pen(54, 40).Wait(0.1);
+            Check("a short slow slide moves instead", r.Out.Text == "" && r.Out.X > 520);
 
             r = TouchRig();
-            r.Pen(50, 40, 500).Pen(50, 40).Wait(0.1).Pen(50.8, 40.5, 500).Pen(50.8, 40.5).Wait(0.1).Pen(50, 40).Wait(0.3);
+            r.Tap(50, 40).Wait(0.1).Tap(51, 40.5, 500, 1.2, 14).Wait(0.3);
             Check("two taps are a double-click on one spot", r.Out.Text == "left+ left- left+ left-" && r.Out.X == 500 && r.Out.Y == 500);
 
             r = TouchRig();
-            r.Pen(50, 40, 500).Pen(50, 40).Wait(0.1).Pen(50, 40, 500);
-            for (int i = 1; i <= 20; i++) r.Pen(50 + i, 40, 500);
-            r.Wait(0.05);
-            Check("tap, then touch and slide, drags", r.Out.Text == "left+" && r.Out.X > 600);
-            r.Pen(70, 40);
-            Same("until lifted", "left+ left-", r.Out.Text);
+            r.Tap(50, 40).Wait(0.1).Slide(50, 40, 70, 40);
+            Check("tap, then touch and slide, drags", r.Out.Text == "left+ left- left+" && r.Out.X > 600);
+            r.Pen(70, 40).Pen(70, 40).Pen(70, 40, 500).Pen(70, 40, 500);
+            Same("a blink doesn't drop it", "left+ left- left+", r.Out.Text);
+            r.Pen(70, 40).Wait(0.1);
+            Same("lifting does", "left+ left- left+ left-", r.Out.Text);
 
             r = TouchRig();
             r.Pen(50, 40, 800);
@@ -236,11 +274,11 @@ namespace Penchant.Tests
             Check("a drag keeps going at the edge of the tablet", r.Out.X > x + 60 && r.Out.Text == "left+");
 
             r = TouchRig();
-            r.Pen(50, 40, 500).Wait(0.05);
+            r.Tap(50, 40);
             r.Engine.ReleaseAll();
-            r.Pen(50, 40, 500).Pen(50, 40);
+            r.Tap(50, 40).Wait(0.1).Slide(50, 40, 60, 40);
             r.Engine.ReleaseAll();
-            Same("nothing stays pressed", "left+ left-", r.Out.Text);
+            Same("nothing stays pressed", "left+ left- left+ left- left+ left-", r.Out.Text);
 
             r = new Rig();
             r.Settings.Current.Steadiness = 0;
@@ -260,7 +298,12 @@ namespace Penchant.Tests
             r = new Rig();
             r.Engine.Requested += seen.Add;
             r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 1).Pen(50, 40);
-            Check("pen button 1 clicks first, then opens it", r.Out.Text == "left+ left-" && seen.SequenceEqual(new[] { Command.Keyboard }));
+            Check("pen button 1 twice is a double-click", r.Out.Text == "left+ left- left+ left-" && seen.Count == 0);
+            r = new Rig();
+            r.Settings.Current.Double["pen1"] = new Binding(Actions.Keyboard);
+            r.Engine.Requested += seen.Add;
+            r.Pen(50, 40, 0, 1).Pen(50, 40).Wait(0.1).Pen(50, 40, 0, 1).Pen(50, 40);
+            Check("unless it's given the keyboard: then it clicks first", r.Out.Text == "left+ left-" && seen.SequenceEqual(new[] { Command.Keyboard }));
 
             seen.Clear();
             r = new Rig();
@@ -272,12 +315,183 @@ namespace Penchant.Tests
             Check("two slow presses are two clicks", r.Out.Text == "right+ right- right+ right-" && seen.Count == 0);
         }
 
+        static void Blinks()
+        {
+            var seen = new List<Command>();
+            var r = TouchRig();
+            r.Engine.Requested += seen.Add;
+            r.Slide(40, 40, 50, 40).Pen(50, 40).Pen(50, 40).Pen(50, 40, 0, 1);
+            int x = r.Out.X;
+            r.Slide(50.3, 40, 60, 40, 20, 800, 1);
+            Check("pressing pen button 1 while sliding turns into a drag", r.Out.Text == "left+" && r.Out.X > x + 60);
+            r.Pen(60, 40).Gone().Wait(0.03).Pen(61, 40).Wait(0.1).Pen(61, 40);
+            Same("and letting go of it ends it", "left+ left-", r.Out.Text);
+
+            r = new Rig();
+            r.Pen(50, 40).Pen(50, 40, 0, 1).Gone().Wait(0.034).Pen(54, 40, 0, 1);
+            Check("hover mode: losing the pen for a moment neither lets go nor jumps", r.Out.Text == "left+" && r.Out.X == 500);
+            r.Gone().Wait(0.1);
+            Same("losing it for longer lets go", "left+ left-", r.Out.Text);
+        }
+
+        static Rig GestureRig()
+        {
+            var r = TouchRig();
+            r.Settings.Gestures = true;
+            r.Settings.Fits["VEIKK VK430"] = new GestureFit { Hard = 60 };
+            return r;
+        }
+
+        static void Gestures()
+        {
+            var r = GestureRig();
+            r.Tap(50, 40, 2000).Wait(0.5).Tap(50, 40, 7000).Wait(0.1);
+            Same("a normal tap is a left click, a hard one a right click", "left+ left- right+ right-", r.Out.Text);
+
+            r = GestureRig();
+            for (int i = 0; i < 110; i++) r.Pen(50, 40, 1000);
+            Check("holding still says what will happen", r.Out.Hint == "Right click" && r.Out.Text == "");
+            r.Pen(50, 40);
+            Check("and lifting does it", r.Out.Text == "right+ right-" && r.Out.Hint == "");
+
+            r = GestureRig();
+            for (int i = 0; i < 110; i++) r.Pen(50, 40, 1000);
+            r.Slide(50, 40, 60, 40).Pen(60, 40).Wait(0.1);
+            Check("moving on cancels it", r.Out.Text == "" && r.Out.X > 550);
+
+            r = GestureRig();
+            r.Slide(3, 50, 3, 30);
+            Check("sliding up the left edge zooms in", r.Out.Text.StartsWith("Ctrl+ wheel1 Ctrl-") && r.Out.Hint == "Zoom" && r.Out.X == 500);
+            r = GestureRig();
+            r.Slide(30, 3, 60, 3);
+            Check("sliding along the top scrolls sideways", r.Out.Text.StartsWith("side1") && r.Out.X == 500);
+
+            r = GestureRig();
+            r.Slide(98, 60, 98, 20).Pen(98, 20).Wait(0.06);
+            int before = r.Out.Log.Count;
+            r.Wait(0.05).Wait(0.05);
+            Check("scrolling glides on after lifting", r.Out.Log.Count > before);
+
+            r = GestureRig();
+            r.Slide(40, 40, 60, 40, 80, 2000).Slide(60, 40, 62, 40, 4, 7000).Slide(62, 40, 70, 40, 20, 7000);
+            Same("pressing hard while sliding grabs", "left+", r.Out.Text);
+            r.Pen(70, 40).Wait(0.1);
+            Same("lifting lets go", "left+ left-", r.Out.Text);
+
+            r = GestureRig();
+            r.Settings.Corners["topleft"] = new Binding(Actions.Back);
+            r.Tap(4, 4);
+            Same("tapping a corner does its own thing", "back+ back-", r.Out.Text);
+
+            r = GestureRig();
+            r.Settings.Fits.Clear();
+            r.Slide(3, 50, 3, 30).Pen(3, 30).Wait(0.6).Tap(50, 40, 7000).Wait(0.1);
+            Same("none of it happens without the setup", "left+ left-", r.Out.Text);
+
+            Check("the setup finds the line between soft and hard", Penchant.Ui.GestureSetup.Learn(new[] { 20.0, 40 }, new[] { 30.0, 45, 50 }, new[] { 85.0, 95, 99 }).Hard > 55);
+            Check("and gives up when they're alike", Penchant.Ui.GestureSetup.Learn(new[] { 20.0, 60 }, new[] { 50.0, 60 }, new[] { 55.0, 62 }).Hard == 0);
+        }
+
+        static Rig GameRig()
+        {
+            var r = new Rig();
+            r.Settings.Profiles.Add(Penchant.Core.Settings.GameProfile());
+            r.Settings.Active = r.Settings.Profiles.Count - 1;
+            r.Settings.Current.Smoothing = 0;
+            r.Settings.Current.GameTurn = 10;
+            r.Settings.Current.GameSens = 10;       // Fortnite: 0.05555 degrees a count, 6481 counts a turn
+            r.Out.Cursor = false;
+            return r;
+        }
+
+        static void GameMode()
+        {
+            var r = GameRig();
+            r.Slide(30, 40, 55, 40);
+            Check("a quarter of the turn distance is a quarter turn", About(r.Out.TurnedX, 1620, 8) && r.Out.TurnedY == 0 && r.Out.X == 500);
+            r.Pen(55, 40).Pen(30, 40);
+            Check("lifted, nothing turns", About(r.Out.TurnedX, 1620, 8));
+            r.Pen(30, 40, 0, 1).Pen(30, 40);
+            Same("pen button 1 shoots straight away", "left+ left-", r.Out.Text);
+
+            r = GameRig();
+            r.Settings.Current.GameSqueeze = 60;
+            r.Slide(30, 40, 40, 40, 10, 2000).Slide(40, 40, 45, 40, 5, 6000).Slide(45, 40, 46, 40, 5, 2000);
+            Check("squeezing shoots while aiming carries on", r.Out.Text == "left+ left-" && r.Out.TurnedX > 1000);
+
+            r = GameRig();
+            r.Out.Cursor = true;
+            r.Slide(30, 40, 50, 40).Pen(50, 40).Wait(0.3).Tap(50, 40).Wait(0.1);
+            Check("while the game shows a cursor, it's a touchpad", r.Out.TurnedX == 0 && r.Out.X > 600 && r.Out.Text == "left+ left-");
+        }
+
+        static void Range()
+        {
+            var a = new AimRange(Drill.Flick, 60, 1);
+            a.Shoot();
+            Check("shooting at nothing is a miss", a.Shots == 1 && a.Hits == 0);
+            a.Step(0.3);
+            a.Turn(a.Targets[0].Yaw, a.Targets[0].Pitch);
+            Check("aiming at a target hits it, and another appears", a.Shoot() && a.Hits == 1 && a.Aimed() == null && About(a.AverageTime, 0.3, 0.001));
+            var t = new AimRange(Drill.Tracking, 10, 2);
+            for (int i = 0; i < 1010; i++) { t.Turn(t.Targets[0].Yaw - t.Yaw, t.Targets[0].Pitch - t.Pitch); t.Step(0.01); }
+            Check("following perfectly scores full marks", t.Over && t.Accuracy > 0.99);
+            var e = new AimRange(Drill.Edit, 60, 3);
+            Action<int> look = tile => { double u = (tile % 3 - 1) * AimRange.TileSize, v = (1 - tile / 3) * AimRange.TileSize, turn = Math.Atan2(u, AimRange.WallDistance); e.Turn(e.WallYaw + turn * 180 / Math.PI - e.Yaw, Math.Atan2(v * Math.Cos(turn), AimRange.WallDistance) * 180 / Math.PI - e.Pitch); };
+            var wanted = e.Wanted.ToList();
+            look(wanted[0]);
+            Check("looking at a tile finds it", e.Tile() == wanted[0]);
+            e.Shoot();
+            foreach (int tile in wanted) look(tile);
+            Check("dragging across the marked tiles completes the edit", e.Release() && e.Hits == 1 && e.Picked.Count == 0);
+            e.Shoot();
+            e.Turn(180, 0);
+            Check("the wrong tiles don't", !e.Release() && e.Hits == 1);
+            Check("the best speed can lie between the ones tried", Penchant.Ui.Trainer.Pick(new[] { 0.72, 1, 1.4 }, new[] { 100.0, 140, 130 }) > 1 && Penchant.Ui.Trainer.Pick(new[] { 0.72, 1, 1.4 }, new[] { 150.0, 140, 100 }) < 0.9);
+        }
+
+        /// <summary>Tests.exe --replay log.txt   runs recorded reports ("time step device bytes") through the engine and prints what comes out.</summary>
+        static void Replay(string file)
+        {
+            foreach (bool gestures in new[] { false, true })
+            {
+                var output = new FakeOutput();
+                var settings = Penchant.Core.Settings.Default();
+                settings.Gestures = gestures;
+                settings.Fits["VEIKK VK430 V2"] = new GestureFit { Hard = 72 };
+                var engine = new Engine(output, settings);
+                engine.SetTablet(TabletModel.All.Single(t => t.Name == "VEIKK VK430 V2"));
+                var seen = new List<string>();
+                engine.Requested += c => seen.Add(c.ToString());
+                var decoder = new Decoder("VeikkReportParser");
+                string step = "";
+                double last = 0;
+                int contacts = 0, startX = 0, startY = 0;
+                Action finish = () => { if (step != "" && step != "wait") Console.WriteLine("{0,-12} touches {1,-3} cursor {2,5},{3,5}   {4}  {5}", step, contacts, output.X - startX, output.Y - startY, output.Log.Count > 40 ? output.Log.Count + " events: " + string.Join(" ", output.Log.Take(24)) : output.Text, string.Join(" ", seen)); output.Log.Clear(); seen.Clear(); contacts = 0; startX = output.X; startY = output.Y; };
+                engine.InputChanged += (i, down) => { if (i == Inputs.Tip && down) contacts++; };
+                Console.WriteLine(gestures ? "--- with gestures" : "--- touchpad mode");
+                foreach (string line in File.ReadLines(file))
+                {
+                    var part = line.Split(' ');
+                    double time;
+                    if (part.Length < 4 || part[0] == "#" || !double.TryParse(part[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out time)) continue;
+                    if (part[1] != step) { finish(); step = part[1]; output.X = output.Y = 500; startX = startY = 500; }
+                    for (double t = Math.Max(last + 0.02, time - 0.5); t < time; t += 0.02) engine.Tick(t);
+                    last = time;
+                    var bytes = part[3].Split('-').Where(b => b != "").Select(b => Convert.ToByte(b, 16)).ToArray();
+                    TabletReport r;
+                    if (bytes.Length == 13 && decoder.Decode(bytes, bytes.Length, out r)) engine.Process(r, time);
+                }
+                finish();
+            }
+        }
+
         static void Modes()
         {
             var r = TouchRig();
             r.Pen(50, 40).Button(4, true).Pen(44, 34).Button(4, false);
             Check("Modes opens a second ring", r.Out.MenuOpen && r.Engine.MenuEntries.Any(m => m.Label == "osu!") && r.Out.Text == "");
-            r.Pen(44, 26).Pen(44, 26, 800).Pen(44, 26);
+            r.Pen(44, 26).Tap(44, 26);
             Check("up is the first profile", !r.Out.MenuOpen && r.Settings.Active == 0);
 
             r = TouchRig();
@@ -285,14 +499,14 @@ namespace Penchant.Tests
             int wanted = r.Engine.MenuEntries.FindIndex(m => m.Label == "Touchpad off"), n = r.Engine.MenuEntries.Count;
             double angle = wanted * 2 * Math.PI / n;
             double x = 44 + Math.Sin(angle) * 9, y = 34 - Math.Cos(angle) * 9;
-            r.Pen(x, y).Pen(x, y, 800).Pen(x, y).Wait(0.3);
+            r.Pen(x, y).Tap(x, y).Wait(0.3);
             Check("touchpad mode can be turned off there", !r.Settings.Current.Touchpad && r.Out.Text == "");
 
             var old = new Settings { Version = 10 };
             old.Profiles.Add(new Profile().With("pen1", new Binding(Actions.LeftClick), null));
             old.Menu = new List<MenuEntry> { new MenuEntry("Copy", "Ctrl+C"), new MenuEntry("Mine", "F9"), new MenuEntry("Enter", "Enter") };
             old.Repair();
-            Check("settings from 1.0 gain the new features and keep the rest", old.Current.Touchpad && old.Current.Double.Count == 2 && old.Menu[1].Keys == "F9" && old.Menu[2].Action == Actions.Modes);
+            Check("settings from 1.0 gain the new features and keep the rest", old.Current.Touchpad && old.Current.Double.Count == 1 && old.Menu[1].Keys == "F9" && old.Menu[2].Action == Actions.Modes);
         }
 
         static void Focus()
@@ -495,7 +709,7 @@ namespace Penchant.Tests
 
             Check("advice: speed", Advice.Speed(new[] { 60.0, 70, 80 }, 1920) == 25);
             Check("advice: shaky hands get more smoothing", Advice.Smoothing(0.3) > Advice.Smoothing(0.05) && Advice.Smoothing(9) <= 65);
-            Check("advice: drag time covers the slowest double-tap", Advice.TapDrag(new[] { 0.12, 0.2 }) == 0.25);
+            Check("advice: drag time covers the slowest double-tap", Advice.TapDrag(new[] { 0.12, 0.2 }) == 0.3);
 
             var typing = new Typing();
             typing.Type("tomo");

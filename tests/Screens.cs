@@ -20,7 +20,7 @@ namespace Penchant.Tests
             Theme.Load(app.Resources);
             var host = new Host("", true);
 
-            foreach (string page in new[] { "home", "pointer", "buttons", "button", "menu", "keyboard", "profiles", "hints", "general" })
+            foreach (string page in new[] { "home", "pointer", "buttons", "button", "menu", "keyboard", "experiments", "profiles", "hints", "general" })
             {
                 var panel = new Panel(host);
                 panel.Show(page);
@@ -34,6 +34,37 @@ namespace Penchant.Tests
                 Draw((FrameworkElement)t.Content, 684, 521, Path.Combine(folder, "setup-" + i + ".png"));
                 t.Close();
             }
+            for (int i = 0; i < 8; i++)
+            {
+                var g = new GestureSetup(host);
+                g.Pretend();
+                g.Show(i);
+                Draw((FrameworkElement)g.Content, 684, 521, Path.Combine(folder, "gestures-" + i + ".png"));
+                g.Close();
+            }
+            for (int i = 0; i < 6; i++)
+            {
+                var g = new GameSetup(host);
+                g.Pretend();
+                g.Show(i);
+                Draw((FrameworkElement)g.Content, 684, 521, Path.Combine(folder, "game-" + i + ".png"));
+                g.Close();
+            }
+            host.Engine.Settings.Gestures = true;
+            host.Engine.Settings.Fits["VEIKK VK430 V2"] = new GestureFit { Hard = 61 };
+            host.SetGameMode(Settings.GameProfile());
+            host.Engine.Settings.Active = host.Engine.Settings.Profiles.Count - 1;
+            foreach (string page in new[] { "experiments", "game" })
+            {
+                var panel = new Panel(host);
+                panel.Show(page);
+                Draw((FrameworkElement)panel.Content, 380, page == "game" ? 900 : 1500, Path.Combine(folder, "panel-" + page + "-on.png"));
+            }
+            host.SetGameMode(null);
+            Draw(new Trainer(0.05, false).Pretend(), 1280, 720, Path.Combine(folder, "trainer.png"));
+
+            Draw(new Trainer(0.05, false).Pretend(Drill.Edit), 1280, 720, Path.Combine(folder, "trainer-edit.png"));
+
             var checkup = new Checkup(host);
             Draw((FrameworkElement)checkup.Content, 744, 521, Path.Combine(folder, "check.png"));
 

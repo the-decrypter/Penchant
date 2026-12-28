@@ -73,6 +73,16 @@ namespace Penchant.Core
         public double TapDrag = 0.22;       // touchpad: seconds after a tap in which touching again starts a drag
         public bool EdgeScroll = true;      // touchpad: slide along the right edge to scroll
         public bool EdgeGlide = true;       // touchpad: keep dragging when the tablet runs out
+        public double TapForgive = 100;     // touchpad: percent. Higher accepts sloppier taps
+
+        public bool Game = false;           // sends turning the way a mouse does in games, instead of moving a cursor
+        public string GameName = "Fortnite";
+        public double GameSens = 8;         // the number set in the game
+        public double GameTurn = 18;        // cm of pen for a full turn
+        public double GameAim = 100;        // percent of that speed while the right button is held
+        public double GameSqueeze = 0;      // percent of pressure that shoots. 0: off
+        public bool GameEdge = false;       // keep turning at the tablet's edge
+        public bool GameMenus = true;       // be a touchpad while the game shows a cursor
         public double Speed = 20;           // screen pixels per mm
         public double Acceleration = 35;    // 0..100
         public double Smoothing = 30;       // 0..100
@@ -115,6 +125,13 @@ namespace Penchant.Core
         public MenuEntry(string label, string keys) { Label = label; Keys = keys; }
     }
 
+    /// <summary>What the gesture setup learned about one hand on one tablet.</summary>
+    public class GestureFit
+    {
+        public double Hard = 0;         // percent of pressure that counts as pressing hard. 0: too close to a normal tap to tell
+        public double Hold = 0.45;      // seconds of keeping still for a right click
+    }
+
     /// <summary>How far a tablet really reaches, in raw units, when that is more than listed.</summary>
     public class Surface
     {
@@ -123,7 +140,7 @@ namespace Penchant.Core
 
     public class Settings
     {
-        public const int CurrentVersion = 11;
+        public const int CurrentVersion = 12;
         public int Version = 0;
         public int Active = 0;
         public List<Profile> Profiles = new List<Profile>();
@@ -136,10 +153,17 @@ namespace Penchant.Core
         public double DoublePress = 0.35;   // seconds between two presses of a button
         public double KeyboardSize = 100;   // percent
         public bool KeyboardTop = false;
-        public bool KeyboardPen = true;     // while the keyboard is open, the tablet is the keyboard
+        public bool KeyboardPen = false;    // while the keyboard is open, the tablet is the keyboard and hovering aims
         public bool Suggestions = true;
         public string Voice = "";           // empty: Windows' own choice
         public double VoiceSpeed = 0;       // -5..5
+
+        // Experiments. Gestures only work on a tablet that has been through their setup.
+        public bool Gestures = false;
+        public Dictionary<string, GestureFit> Fits = new Dictionary<string, GestureFit>();     // by tablet name
+        public bool HardRight = true, HoldRight = true, HardGrab = true, ZoomEdge = true, SideEdge = true, VolumeEdge = false, Coast = true;
+        public Dictionary<string, Binding> Corners = new Dictionary<string, Binding>();        // topleft, topright, bottomleft, bottomright
+        public Profile ParkedGame = null;   // game mode's profile while game mode is off
 
         public bool EdgeWarning = true;
         public double EdgeMargin = 6;       // mm
@@ -189,13 +213,26 @@ namespace Penchant.Core
 
         static void AddDoubles(Profile p)
         {
-            p.Double["pen1"] = new Binding(Actions.Keyboard);
             p.Double["pen2"] = new Binding(Actions.Keyboard);
         }
 
         static Profile Mouse() { return Buttons(new Profile { Name = "Everyday mouse" }); }
 
         static Profile ScreenPen() { return Buttons(new Profile { Name = "Screen pen", Absolute = true, Acceleration = 0, Smoothing = 15 }); }
+
+        public static Profile GameProfile()
+        {
+            var p = new Profile { Name = "Game mode", Game = true, Acceleration = 0, Smoothing = 10, Steadiness = 0 };
+            return p.With("tip", new Binding(), null)
+                .With("eraser", new Binding(), null)
+                .With("pen1", new Binding(Actions.LeftClick), null)
+                .With("pen2", new Binding(Actions.RightClick), null)
+                .With("pen3", new Binding(Actions.MiddleClick), null)
+                .With("button1", new Binding(Actions.Layer), null)
+                .With("button2", Binding.Key("E"), Binding.Key("F"))
+                .With("button3", Binding.Key("R"), Binding.Key("Space"))
+                .With("button4", new Binding(Actions.Menu), Binding.Key("Esc"));
+        }
 
         static Profile Osu()
         {
@@ -219,7 +256,10 @@ namespace Penchant.Core
                 if (p.Layer == null) p.Layer = new Dictionary<string, Binding>();
                 if (p.Double == null) p.Double = new Dictionary<string, Binding>();
                 if (Version < 11 && p.Double.Count == 0 && p.Get(Inputs.Pen1, false).Action != Actions.None) AddDoubles(p);
-                p.TapDrag = Clamp(p.TapDrag, 0.1, 0.5);
+                p.TapDrag = Clamp(p.TapDrag, Version < 12 ? 0.22 : 0.1, 0.5);   // 1.1 measured this too tightly
+                p.TapForgive = Clamp(p.TapForgive, 40, 200);
+                p.GameTurn = Clamp(p.GameTurn, 3, 100);
+                p.GameSens = Clamp(p.GameSens, 0.01, 1000);
                 if (p.Apps == null) p.Apps = new List<string>();
                 if (string.IsNullOrEmpty(p.Name)) p.Name = "Profile";
                 p.Rotation = ((p.Rotation / 90 % 4) + 4) % 4 * 90;
@@ -237,6 +277,16 @@ namespace Penchant.Core
                 int enter = Menu.FindIndex(m => m.Keys == "Enter");
                 if (enter >= 0) Menu[enter] = modes; else if (Menu.Count < 10) Menu.Add(modes);
             }
+            if (Version < 12)
+                foreach (var p in Profiles)
+                {
+                    // Pressing the clicking button twice is a double-click to most people. Leave the keyboard on the other one.
+                    Binding one, two;
+                    if (p.Get(Inputs.Pen1, false).Action == Actions.LeftClick && p.Double.TryGetValue("pen1", out one) && p.Double.TryGetValue("pen2", out two) && one.Action == Actions.Keyboard && two.Action == Actions.Keyboard) p.Double.Remove("pen1");
+                }
+            if (Version < 12) KeyboardPen = false;      // hovering took over from touchpad mode, which surprised people
+            if (Fits == null) Fits = new Dictionary<string, GestureFit>();
+            if (Corners == null) Corners = new Dictionary<string, Binding>();
             if (Surfaces == null) Surfaces = new Dictionary<string, Surface>();
             Active = Math.Max(0, Math.Min(Active, Profiles.Count - 1));
             Version = CurrentVersion;

@@ -154,14 +154,16 @@ namespace Penchant.Ui
             var children = new List<UIElement> { TabletCard() };
             foreach (var issue in host.Issues()) children.Add(IssueCard(issue));
             children.Add(Kit.Choice("Profile", null, S.Profiles.Select(p => (object)p.Name).ToArray(), S.Active, i => { if (i >= 0) host.SelectProfile(i); }));
-            if (!P.Absolute) children.Add(Kit.Switch("Touchpad mode", P.Touchpad ? "Touch to move, tap to click, lift to rest" : "Off: the pen moves the cursor in the air", P.Touchpad, v => { host.ToggleTouchpad(); }));
+            if (!P.Absolute && !P.Game) children.Add(Kit.Switch("Touchpad mode", P.Touchpad ? "Touch to move, tap to click, lift to rest" : "Off: the pen moves the cursor in the air", P.Touchpad, v => { host.ToggleTouchpad(); }));
             if (P.Absolute) children.Add(Kit.Slide("Tablet area", "Smaller means less hand movement", 5, 100, 1, "0'%'", P.Area, v => { P.Area = v; Changed(); }));
+            else if (P.Game) children.Add(TurnSlider());
             else children.Add(Kit.Slide("Speed", null, 2, 200, 1, "0", P.Speed, v => { P.Speed = v; Changed(); }));
             children.Add(Kit.Slide("Smoothing", null, 0, 100, 1, "0", P.Smoothing, v => { P.Smoothing = v; Changed(); }));
-            children.Add(Kit.Link("\uE7C9", "Pointer", "Clicks, scrolling, tablet area", () => Go(Pointer)));
+            children.Add(Kit.Link("\uE7C9", "Pointer", P.Game ? "Sensitivity, squeeze to shoot" : "Clicks, scrolling, tablet area", () => Go(Pointer)));
             children.Add(Kit.Link("\uE765", "Buttons", "What the pen and tablet buttons do", () => Go(Buttons)));
             children.Add(Kit.Link("\uEA3A", "Circle menu", string.Join(", ", S.Menu.Take(3).Select(m => m.Label)) + "...", () => Go(CircleMenu)));
             children.Add(Kit.Link("\uE92E", "Keyboard and voice", "Type with the pen, read text aloud", () => Go(KeyboardPage)));
+            children.Add(Kit.Link("\uE945", "Experiments", "Pen gestures, game mode, aim trainer", () => Go(Experiments)));
             children.Add(Kit.Link("\uE716", "Profiles", "Rename, copy, switch by app", () => Go(Profiles)));
             children.Add(Kit.Link("\uE7BA", "Hints and notices", null, () => Go(Hints)));
             children.Add(Kit.Link("\uE713", "General", "Start-up, updates, backup", () => Go(General)));
@@ -194,8 +196,90 @@ namespace Penchant.Ui
             return Kit.Card(row);
         }
 
+        UIElement TurnSlider() { return Kit.Slide("Full turn", "Pen travel to turn all the way round. Less is faster", 3, 60, 0.1, "0.0 cm", P.GameTurn, v => { P.GameTurn = v; Changed(); }); }
+
+        void GamePage()
+        {
+            var names = GameInfo.All.Select(g => (object)g.Name).ToArray();
+            var sens = new TextBox { Text = P.GameSens.ToString(), Width = 90 };
+            sens.TextChanged += delegate { double v; if (double.TryParse(sens.Text, out v) && v > 0) { P.GameSens = v; Changed(); } };
+            Page("Game mode",
+                Kit.Choice("Game", null, names, Array.IndexOf(names, P.GameName), i => { P.GameName = (string)names[i]; P.GameSens = GameInfo.All[i].Usual; Changed(); Refresh(); }),
+                Kit.Card(Kit.Row("Sensitivity in the game", "Must match the game's own setting", sens)),
+                TurnSlider(),
+                Kit.Slide("While zoomed in", "Speed while the right button is held", 20, 150, 5, "0'%'", P.GameAim, v => { P.GameAim = v; Changed(); }),
+                Kit.Slide("Squeeze to shoot", "Pressure that fires. 0 turns it off", 0, 100, 1, "0'%'", P.GameSqueeze, v => { P.GameSqueeze = v; Changed(); }),
+                Kit.Slide("Smoothing", "Removes shake, adds a little delay", 0, 60, 1, "0", P.Smoothing, v => { P.Smoothing = v; Changed(); }),
+                Kit.Switch("Touchpad in menus", "Whenever the game shows a cursor. Turn it off if aiming doesn't work", P.GameMenus, v => { P.GameMenus = v; Changed(); }),
+                Kit.Switch("Keep turning at the edge", "Your view carries on while the pen rests at the left or right edge", P.GameEdge, v => { P.GameEdge = v; Changed(); }),
+                Kit.Buttons(Kit.Button("Aim trainer", () => Launch(false)), Kit.Button("Find my speed", () => Launch(true))));
+        }
+
+        void Launch(bool find)
+        {
+            var game = host.GameProfile;
+            host.RunTrainer(find, gain => { game.GameTurn = Math.Round(Math.Max(3, game.GameTurn / gain), 1); host.Save(); host.Notice.Say("\uE7FC", "Full turn is now " + game.GameTurn.ToString("0.0") + " cm", 3); });
+            FadeAway();
+        }
+
+        void Experiments()
+        {
+            var fit = host.GestureFit;
+            bool gestures = S.Gestures && fit != null;
+            var game = host.GameProfile;
+            var list = new List<UIElement> {
+                Kit.Note("New things that work, but may still change."),
+                Kit.Heading("Pen gestures"),
+                Kit.Switch("Pen gestures", gestures ? "On for this tablet" : fit != null ? "Off" : "Right click, zoom and more, without buttons. Starts with a one-minute setup", gestures, v =>
+                {
+                    if (v && fit == null) { host.ShowGestureSetup(); FadeAway(); }
+                    else host.SetGestures(v);
+                }) };
+            if (gestures)
+            {
+                list.Add(Kit.Note("They work in touchpad mode."));
+                if (fit.Hard > 0)
+                {
+                    list.Add(Kit.Switch("Tap hard to right-click", null, S.HardRight, v => { S.HardRight = v; Changed(); }));
+                    list.Add(Kit.Switch("Press hard to grab", "Press harder while touching, lift to let go", S.HardGrab, v => { S.HardGrab = v; Changed(); }));
+                    list.Add(Kit.Slide("Hard means", null, 10, 100, 1, "0'%'", fit.Hard, v => { fit.Hard = v; Changed(); }));
+                }
+                list.Add(Kit.Switch("Touch and hold to right-click", null, S.HoldRight, v => { S.HoldRight = v; Changed(); }));
+                list.Add(Kit.Switch("Zoom along the left edge", null, S.ZoomEdge, v => { S.ZoomEdge = v; Changed(); }));
+                list.Add(Kit.Switch("Scroll sideways along the top edge", null, S.SideEdge, v => { S.SideEdge = v; Changed(); }));
+                list.Add(Kit.Switch("Volume along the bottom edge", null, S.VolumeEdge, v => { S.VolumeEdge = v; Changed(); }));
+                list.Add(Kit.Switch("Scrolling glides to a stop", null, S.Coast, v => { S.Coast = v; Changed(); }));
+                foreach (var corner in new[] { new[] { "topleft", "Tap the top left corner" }, new[] { "topright", "Tap the top right corner" }, new[] { "bottomleft", "Tap the bottom left corner" }, new[] { "bottomright", "Tap the bottom right corner" } })
+                {
+                    string key = corner[0];
+                    var choices = new object[] { "Nothing special", Actions.RightClick, Actions.MiddleClick, Actions.Back, Actions.Forward, Actions.Keyboard, Actions.Modes, Actions.ReadAloud, Actions.OpenPanel };
+                    Binding b;
+                    list.Add(Kit.Choice(corner[1], null, choices, S.Corners.TryGetValue(key, out b) ? Math.Max(0, Array.IndexOf(choices, b.Action)) : 0, i =>
+                    {
+                        lock (host.Engine.Sync) { if (i == 0) S.Corners.Remove(key); else S.Corners[key] = new Binding((string)choices[i]); }
+                        Changed();
+                    }));
+                }
+                list.Add(Kit.Buttons(Kit.Button("Set up again", () => { host.ShowGestureSetup(); FadeAway(); })));
+            }
+            list.Add(Kit.Heading("Game mode"));
+            list.Add(Kit.Switch("Game mode", game != null ? "Ready. Switch to it under Modes, or let it start with your game" : S.ParkedGame != null ? "Off. Your settings are kept" : "Aim in 3D games with the pen. Starts with a short setup", game != null, v =>
+            {
+                if (!v) host.SetGameMode(null);
+                else if (S.ParkedGame != null) host.SetGameMode(S.ParkedGame);
+                else { host.ShowGameSetup(); FadeAway(); }
+            }));
+            if (game != null)
+            {
+                list.Add(Kit.Buttons(Kit.Button("Aim trainer", () => Launch(false), true), Kit.Button("Set up again", () => { host.ShowGameSetup(); FadeAway(); })));
+                list.Add(Kit.Note("Some competitive games ignore or don't allow input from tablet software. Check your game's rules first."));
+            }
+            Page("Experiments", list.ToArray());
+        }
+
         void Pointer()
         {
+            if (P.Game) { GamePage(); return; }
             var screens = new List<object> { "All", "Main" };
             for (int i = 1; i <= System.Windows.Forms.Screen.AllScreens.Length; i++) screens.Add("Monitor " + i);
             bool touchpad = P.Touchpad && !P.Absolute;
@@ -212,8 +296,9 @@ namespace Penchant.Ui
                 touchpad ? Kit.Note("Tap to click, tap twice to double-click. To drag, tap, touch again right away and slide, or hold pen button 1 while sliding.") : null,
                 touchpad ? Kit.Slide("Tap-and-drag time", "How soon to touch again to start a drag", 0.1, 0.5, 0.02, "0.00 s", P.TapDrag, v => { P.TapDrag = v; Changed(); }) : null,
                 touchpad ? Kit.Switch("Keep dragging at the edge", "The cursor carries on when the tablet runs out", P.EdgeGlide, v => { P.EdgeGlide = v; Changed(); }) : null,
+                touchpad ? Kit.Slide("Tap forgiveness", "Raise it if taps get missed, lower it if short slides click", 40, 200, 5, "0'%'", P.TapForgive, v => { P.TapForgive = v; Changed(); }) : null,
                 touchpad ? null : Kit.Slide("Tap pressure", "How hard a tap has to be", 1, 60, 1, "0'%'", P.TipPressure, v => { P.TipPressure = v; Changed(); }),
-                Kit.Slide("Click steadiness", "How far the pen can slip before a click becomes a drag", 0, 3, 0.1, "0.0 mm", P.Steadiness, v => { P.Steadiness = v; Changed(); }),
+                touchpad ? null : Kit.Slide("Click steadiness", "How far the pen can slip before a click becomes a drag", 0, 3, 0.1, "0.0 mm", P.Steadiness, v => { P.Steadiness = v; Changed(); }),
                 Kit.Heading("Scrolling"),
                 touchpad ? Kit.Switch("Scroll along the right edge", "Touch the edge and slide up or down", P.EdgeScroll, v => { P.EdgeScroll = v; Changed(); }) : null,
                 Kit.Slide("Scroll speed", null, 5, 150, 1, "0", P.ScrollSpeed, v => { P.ScrollSpeed = v; Changed(); }),
@@ -351,7 +436,7 @@ namespace Penchant.Ui
                 Kit.Heading("Keyboard"),
                 Kit.Note(twice == "" ? "Give a button \"On-screen keyboard\" to open it with the pen." : "Press " + twice + " twice quickly to open or close it."),
                 Kit.Buttons(Kit.Button("Open keyboard", () => { host.ToggleKeyboard(); FadeAway(); })),
-                Kit.Switch("The tablet is the keyboard", "While it's open, the whole tablet covers the keys. Hover to aim, tap to type", S.KeyboardPen, v => { S.KeyboardPen = v; Changed(); }),
+                Kit.Switch("The tablet is the keyboard", "The whole tablet covers just the keys, and hovering aims. Off: the pen works as usual", S.KeyboardPen, v => { S.KeyboardPen = v; Changed(); }),
                 Kit.Switch("Suggest words", "From a fixed list. What you type isn't stored", S.Suggestions, v => { S.Suggestions = v; Changed(); }),
                 Kit.Switch("Show at the top of the screen", null, S.KeyboardTop, v => { S.KeyboardTop = v; Changed(); }),
                 Kit.Slide("Size", null, 70, 150, 5, "0'%'", S.KeyboardSize, v => { S.KeyboardSize = v; Changed(); }),
@@ -467,7 +552,7 @@ namespace Penchant.Ui
         /// <summary>For screenshots and tests.</summary>
         internal void Show(string page)
         {
-            var pages = new Dictionary<string, Action> { { "home", Home }, { "pointer", Pointer }, { "buttons", Buttons }, { "button", () => EditButton(Inputs.Button1 + 1) }, { "menu", CircleMenu }, { "keyboard", KeyboardPage }, { "profiles", Profiles }, { "hints", Hints }, { "general", General } };
+            var pages = new Dictionary<string, Action> { { "home", Home }, { "pointer", Pointer }, { "buttons", Buttons }, { "button", () => EditButton(Inputs.Button1 + 1) }, { "menu", CircleMenu }, { "keyboard", KeyboardPage }, { "experiments", Experiments }, { "game", GamePage }, { "profiles", Profiles }, { "hints", Hints }, { "general", General } };
             trail.Clear();
             current = null;
             if (page != "home") trail.Push(Home);

@@ -104,6 +104,38 @@ namespace Penchant.Tests
             Check("asking again stops it", !host.IsReading);
             if (mine != null) Clipboard.SetText(mine);
             window.Close();
+
+            // The shooting range has to read relative movement the way games do.
+            var trainer = new Trainer(0.05, false);
+            trainer.Show();
+            trainer.Activate();
+            handle = new WindowInteropHelper(trainer).Handle;
+            Wait(500);
+            if (Native.GetForegroundWindow() != handle)
+            {
+                InputSender.Move((int)SystemParameters.PrimaryScreenWidth / 2, 60);
+                InputSender.Button("left", true);
+                InputSender.Button("left", false);
+                Wait(300);
+            }
+            Guard();
+            Check("a cursor shows in the menu", Native.CursorShown());
+            var range = trainer.Begin(Drill.Flick);
+            Wait(300);
+            Check("and hides while playing", !Native.CursorShown());
+            var target = range.Targets[0];
+            for (int i = 0; i < 20; i++) { InputSender.Turn((int)Math.Round((target.Yaw - range.Yaw) / 0.05 / (20 - i)), (int)Math.Round(-(target.Pitch - range.Pitch) / 0.05 / (20 - i))); Wait(10); }
+            Wait(60);
+            Check("turning is exact: " + AimRange.Angle(range.Yaw, range.Pitch, target.Yaw, target.Pitch).ToString("0.00") + " degrees off", AimRange.Angle(range.Yaw, range.Pitch, target.Yaw, target.Pitch) < 1.6);
+            Guard();
+            InputSender.Button("left", true);
+            InputSender.Button("left", false);
+            Wait(100);
+            Check("clicking hits it", range.Hits == 1 && range.Shots == 1);
+            int frames = trainer.Frames;
+            Wait(2000);
+            Console.WriteLine("        " + (trainer.Frames - frames) / 2 + " frames a second");
+            trainer.Close();
             return failures;
         }
     }

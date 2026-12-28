@@ -27,6 +27,8 @@ namespace Penchant.Windows
         }
 
         public static void Wheel(int delta) { Mouse(0x0800, 0, 0, delta); }
+        public static void WheelSide(int delta) { Mouse(0x1000, 0, 0, delta); }
+        public static void Turn(int x, int y) { Mouse(0x0001, x, y, 0); }
 
         public static void Keys(string shortcut, bool down)
         {
