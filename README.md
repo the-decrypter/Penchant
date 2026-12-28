@@ -49,7 +49,17 @@ To remove it, use *Installed apps* in Windows. Your settings stay in `%APPDATA%\
 
 ## Privacy
 
-No account, no analytics. The only connection it makes is to GitHub, once a day, to ask for the latest version.
+No account, no analytics. The only connection it makes is to GitHub, to look for updates, and you can turn that off.
+The [privacy policy](PRIVACY.md) has the details.
+
+## Code signing policy
+
+Releases aren't signed yet. The plan is to use SignPath's program for open source projects, under these terms:
+
+- Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+- Committers, reviewers and approvers: [the-decrypter](https://github.com/the-decrypter).
+- Only installers built by GitHub from this repository get signed, and each one is approved by hand.
+- Privacy: see the [privacy policy](PRIVACY.md).
 
 ## osu!
 
